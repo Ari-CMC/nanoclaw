@@ -227,7 +227,7 @@ export const addReaction: McpToolDefinition = {
       type: 'object' as const,
       properties: {
         messageId: { type: 'integer', description: 'Message ID (the numeric id shown in messages)' },
-        emoji: { type: 'string', description: 'Emoji name (e.g., thumbs_up, heart, check)' },
+        emoji: { type: 'string', description: 'Emoji character (e.g., "👍", "❤️", "✅"). Pass the actual emoji character — shortcodes like "thumbs_up" are sent to WhatsApp verbatim and do not render as reactions.' },
       },
       required: ['messageId', 'emoji'],
     },

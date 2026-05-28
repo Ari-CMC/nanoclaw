@@ -10,6 +10,8 @@ import path from 'path';
 import { OneCLI } from '@onecli-sh/sdk';
 
 import {
+  ANTHROPIC_API_KEY,
+  CLAUDE_CODE_OAUTH_TOKEN,
   CONTAINER_IMAGE,
   CONTAINER_IMAGE_BASE,
   CONTAINER_INSTALL_LABEL,
@@ -418,19 +420,29 @@ async function buildContainerArgs(
     }
   }
 
-  // OneCLI gateway — injects HTTPS_PROXY + certs so container API calls
-  // are routed through the agent vault for credential injection. Treated as
-  // a transient hard failure: if we can't wire the gateway, we don't spawn.
-  // The caller (router or host-sweep) catches the throw, leaves the inbound
-  // message pending, and the next sweep tick retries.
-  if (agentIdentifier) {
-    await onecli.ensureAgent({ name: agentGroup.name, identifier: agentIdentifier });
+  // Credential injection: when no OneCLI API key is configured, fall back to
+  // passing the host's Anthropic credentials directly as env vars (v1 model).
+  // Otherwise, route through the OneCLI gateway for vault-managed injection.
+  if (ONECLI_API_KEY) {
+    if (agentIdentifier) {
+      await onecli.ensureAgent({ name: agentGroup.name, identifier: agentIdentifier });
+    }
+    const onecliApplied = await onecli.applyContainerConfig(args, { addHostMapping: false, agent: agentIdentifier });
+    if (!onecliApplied) {
+      throw new Error('OneCLI gateway not applied — refusing to spawn container without credentials');
+    }
+    log.info('OneCLI gateway applied', { containerName });
+  } else {
+    if (!CLAUDE_CODE_OAUTH_TOKEN && !ANTHROPIC_API_KEY) {
+      throw new Error(
+        'No Anthropic credentials available — set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY in .env, ' +
+        'or configure ONECLI_API_KEY to use the OneCLI vault.',
+      );
+    }
+    if (CLAUDE_CODE_OAUTH_TOKEN) args.push('-e', `CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN}`);
+    if (ANTHROPIC_API_KEY) args.push('-e', `ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}`);
+    log.info('Anthropic credentials passed via env (native mode)', { containerName });
   }
-  const onecliApplied = await onecli.applyContainerConfig(args, { addHostMapping: false, agent: agentIdentifier });
-  if (!onecliApplied) {
-    throw new Error('OneCLI gateway not applied — refusing to spawn container without credentials');
-  }
-  log.info('OneCLI gateway applied', { containerName });
 
   // Host gateway
   args.push(...hostGatewayArgs());

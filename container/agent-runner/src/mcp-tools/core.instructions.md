@@ -20,7 +20,7 @@ Use `mcp__nanoclaw__send_file({ path, text?, filename?, to? })` to deliver a fil
 
 ### Reacting to messages (`add_reaction`)
 
-Use `mcp__nanoclaw__add_reaction({ messageId, emoji })` to react to a specific inbound message by its `#N` id — pass `messageId` as an integer (e.g. `22`, not `"22"`). Good for lightweight acknowledgment (`eyes` = seen, `white_check_mark` = done) when a full reply would be noise. `emoji` is the shortcode name (e.g. `thumbs_up`, `heart`), not the raw character.
+Use `mcp__nanoclaw__add_reaction({ messageId, emoji })` to react to a specific inbound message by its `#N` id — pass `messageId` as an integer (e.g. `22`, not `"22"`). Good for lightweight acknowledgment (`👀` = seen, `✅` = done) when a full reply would be noise. `emoji` must be the actual emoji character (e.g. `"👍"`, `"❤️"`), NOT a shortcode like `"thumbs_up"` — the handler passes the value verbatim to WhatsApp and shortcodes don't render as reactions.
 
 ### Internal thoughts
 

@@ -84,6 +84,10 @@ export function resolveOneCLIApproval(approvalId: string, selectedOption: string
 
 export function startOneCLIApprovalHandler(deliveryAdapter: ChannelDeliveryAdapter): void {
   if (handle) return;
+  if (!ONECLI_API_KEY) {
+    log.info('OneCLI API key not configured — approval handler disabled (native credential mode)');
+    return;
+  }
   adapterRef = deliveryAdapter;
 
   // Sweep any rows left over from a previous process.

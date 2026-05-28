@@ -468,8 +468,12 @@ async function handleChannelApprovalResponse(payload: ResponsePayload): Promise<
   }
 
   const isGroup = event.threadId !== null;
-  const engageMode: MessagingGroupAgent['engage_mode'] = isGroup ? 'mention-sticky' : 'pattern';
-  const engagePattern = isGroup ? null : '.';
+  // Default to 'mention' for both groups and DMs so the bot only fires when
+  // explicitly addressed with the trigger word (`@<AssistantName>`).
+  // The owner can flip individual wirings to 'pattern' + '.' for personal DMs
+  // where every message should wake the agent (e.g. WhatsApp Self).
+  const engageMode: MessagingGroupAgent['engage_mode'] = 'mention';
+  const engagePattern = null;
 
   const mgaId = `mga-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   createMessagingGroupAgent({
@@ -568,8 +572,12 @@ setMessageInterceptor(async (event: InboundEvent): Promise<boolean> => {
   }
 
   const isGroup = originalEvent.threadId !== null;
-  const engageMode: MessagingGroupAgent['engage_mode'] = isGroup ? 'mention-sticky' : 'pattern';
-  const engagePattern = isGroup ? null : '.';
+  // Default to 'mention' for both groups and DMs so the bot only fires when
+  // explicitly addressed with the trigger word (`@<AssistantName>`).
+  // The owner can flip individual wirings to 'pattern' + '.' for personal DMs
+  // where every message should wake the agent (e.g. WhatsApp Self).
+  const engageMode: MessagingGroupAgent['engage_mode'] = 'mention';
+  const engagePattern = null;
 
   const mgaId = `mga-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   createMessagingGroupAgent({

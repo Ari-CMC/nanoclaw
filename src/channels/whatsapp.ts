@@ -2,7 +2,8 @@
  * WhatsApp channel adapter (v2) — native Baileys v7 implementation.
  *
  * Implements ChannelAdapter directly (no Chat SDK bridge) using
- * @whiskeysockets/baileys 7.0.0-rc.9 (pinned — last release, unmaintained).
+ * @whiskeysockets/baileys 7.0.0-rc13 (pinned). Active maintenance resumed
+ * after rc.9; bump deliberately and re-run tests on each upgrade.
  * Ports proven v1 infrastructure: getMessage fallback, outgoing queue,
  * group metadata cache, LID mapping, reconnection with backoff.
  *
@@ -549,13 +550,14 @@ registerChannelAdapter('whatsapp', {
         if (connection === 'close') {
           connected = false;
           const reason = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output?.statusCode;
+          const loggedOut = reason === DisconnectReason.loggedOut;
           // Don't auto-reconnect during shutdown — a parallel connectSocket()
           // initializes useMultiFileAuthState which can truncate creds.json
           // mid-write when the process exits, leaving a 0-byte creds file
           // and forcing a fresh QR pairing on next start.
-          const shouldReconnect = !shuttingDown && reason !== DisconnectReason.loggedOut;
+          const shouldReconnect = !shuttingDown && !loggedOut;
 
-          log.info('WhatsApp connection closed', { reason, shouldReconnect, shuttingDown });
+          log.info('WhatsApp connection closed', { reason, shouldReconnect, shuttingDown, loggedOut });
 
           if (shouldReconnect) {
             log.info('Reconnecting...');
@@ -567,7 +569,7 @@ registerChannelAdapter('whatsapp', {
                 });
               }, RECONNECT_DELAY_MS);
             });
-          } else {
+          } else if (loggedOut) {
             log.info('WhatsApp logged out');
             // Delete auth credentials immediately. Keeping stale credentials
             // causes the next service restart to attempt authentication with an
@@ -585,6 +587,10 @@ registerChannelAdapter('whatsapp', {
               rejectFirstOpen = undefined;
               resolveFirstOpen = undefined;
             }
+          } else {
+            // Graceful shutdown (shuttingDown=true) with non-loggedOut reason:
+            // leave auth state intact so the next start reuses the session.
+            log.info('WhatsApp adapter stopped — auth preserved');
           }
         } else if (connection === 'open') {
           connected = true;

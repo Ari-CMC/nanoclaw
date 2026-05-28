@@ -436,7 +436,7 @@ async function buildContainerArgs(
     if (!CLAUDE_CODE_OAUTH_TOKEN && !ANTHROPIC_API_KEY) {
       throw new Error(
         'No Anthropic credentials available — set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY in .env, ' +
-        'or configure ONECLI_API_KEY to use the OneCLI vault.',
+          'or configure ONECLI_API_KEY to use the OneCLI vault.',
       );
     }
     if (CLAUDE_CODE_OAUTH_TOKEN) args.push('-e', `CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN}`);

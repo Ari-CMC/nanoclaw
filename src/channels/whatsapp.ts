@@ -47,7 +47,7 @@ import { registerChannelAdapter } from './channel-registry.js';
 import { normalizeOptions, type NormalizedOption } from './ask-question.js';
 import type { ChannelAdapter, ChannelSetup, ConversationInfo, InboundMessage, OutboundMessage } from './adapter.js';
 
-const baileysLogger = pino({ level: 'silent' });
+const baileysLogger = pino({ level: 'warn' });
 
 /**
  * Fetch the latest WhatsApp Web version. Baileys' built-in
@@ -370,12 +370,21 @@ registerChannelAdapter('whatsapp', {
       if (cached && cached.expiresAt > Date.now()) return cached.metadata;
 
       const metadata = await sock.groupMetadata(jid);
-      const participants = await Promise.all(
-        metadata.participants.map(async (p) => ({
-          ...p,
-          id: await translateJid(p.id),
-        })),
-      );
+      // For LID-addressed groups, Baileys' encryption pipeline expects
+      // participant IDs in their original @lid form — translating them to
+      // phone JIDs causes the server to reject every stanza with
+      // "error in ack: 421" because addressing_mode (lid) and participant IDs
+      // (pn) become inconsistent, and recipients see "Waiting for this
+      // message" indefinitely. Only translate for non-LID groups.
+      const isLidGroup = (metadata as { addressingMode?: string }).addressingMode === 'lid';
+      const participants = isLidGroup
+        ? metadata.participants
+        : await Promise.all(
+            metadata.participants.map(async (p) => ({
+              ...p,
+              id: await translateJid(p.id),
+            })),
+          );
       const normalized = { ...metadata, participants };
       groupMetadataCache.set(jid, {
         metadata: normalized,

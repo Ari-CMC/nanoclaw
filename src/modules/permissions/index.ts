@@ -140,6 +140,120 @@ async function deliverEngageModeCard(
   }
 }
 
+async function handleEngageModeResponse(payload: ResponsePayload): Promise<boolean> {
+  if (!payload.questionId.startsWith(ENGAGE_QUESTION_PREFIX)) return false;
+
+  const clickerId = payload.userId
+    ? payload.userId.includes(':')
+      ? payload.userId
+      : `${payload.channelType}:${payload.userId}`
+    : null;
+  if (!clickerId) return true; // claim silently — no identifiable clicker
+
+  const pending = awaitingEngageMode.get(clickerId);
+  if (!pending) {
+    log.warn('engage-mode card: no pending entry (host restart or TTL)', {
+      clickerId,
+      questionId: payload.questionId,
+    });
+    const adapter = getDeliveryAdapter();
+    if (adapter) {
+      const mgaId = payload.questionId.slice(ENGAGE_QUESTION_PREFIX.length);
+      adapter
+        .deliver(
+          payload.channelType,
+          payload.platformId,
+          null,
+          'chat-sdk',
+          JSON.stringify({
+            text: `Couldn't apply that choice — host probably restarted. Run \`ncl wirings update --id ${mgaId} --engage-mode pattern --engage-pattern .\` to flip to always-on, or leave it on mention-only.`,
+          }),
+        )
+        .catch(() => {});
+    }
+    return true;
+  }
+
+  clearTimeout(pending.ttlTimer);
+  awaitingEngageMode.delete(clickerId);
+
+  const adapter = getDeliveryAdapter();
+
+  if (payload.value === ENGAGE_ALWAYS_VALUE) {
+    try {
+      updateMessagingGroupAgent(pending.mgaId, {
+        engage_mode: 'pattern',
+        engage_pattern: '.',
+      });
+      log.info('engage-mode card: set to always-on', {
+        mgaId: pending.mgaId,
+        approverId: clickerId,
+      });
+    } catch (err) {
+      log.error('engage-mode update failed', { mgaId: pending.mgaId, err });
+      if (adapter) {
+        adapter
+          .deliver(
+            pending.dmChannelType,
+            pending.dmPlatformId,
+            null,
+            'chat-sdk',
+            JSON.stringify({
+              text: `Couldn't update the wiring — please run \`ncl wirings update --id ${pending.mgaId} --engage-mode pattern --engage-pattern .\` manually.`,
+            }),
+          )
+          .catch(() => {});
+      }
+      return true;
+    }
+
+    const session = findSessionForAgent(pending.agentGroupId, pending.messagingGroupId, null);
+    if (session) {
+      try {
+        await wakeContainer(session);
+      } catch (err) {
+        log.warn('engage-mode wake-after-patch failed; next inbound will engage', {
+          sessionId: session.id,
+          err,
+        });
+      }
+    }
+
+    if (adapter) {
+      adapter
+        .deliver(
+          pending.dmChannelType,
+          pending.dmPlatformId,
+          null,
+          'chat-sdk',
+          JSON.stringify({ text: `✅ Set to always-on — I'll respond to every message in this chat.` }),
+        )
+        .catch(() => {});
+    }
+    return true;
+  }
+
+  // ENGAGE_MENTION_VALUE (default / explicit pick) — no DB write, just confirm.
+  log.info('engage-mode card: kept mention-only', {
+    mgaId: pending.mgaId,
+    approverId: clickerId,
+  });
+  if (adapter) {
+    adapter
+      .deliver(
+        pending.dmChannelType,
+        pending.dmPlatformId,
+        null,
+        'chat-sdk',
+        JSON.stringify({ text: `✅ Set to mention-only — @-mention me to wake me up.` }),
+      )
+      .catch(() => {});
+  }
+  return true;
+}
+
+registerResponseHandler(handleEngageModeResponse);
+
 function extractAndUpsertUser(event: InboundEvent): string | null {
   let content: Record<string, unknown>;
   try {

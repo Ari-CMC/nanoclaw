@@ -574,4 +574,45 @@ describe('engage-mode follow-up card', () => {
     });
     expect(card2Call).toBeDefined();
   });
+
+  it('engage:always response patches wiring to pattern=. and wakes container', async () => {
+    const { routeInbound } = await import('../../router.js');
+    const { getResponseHandlers } = await import('../../response-registry.js');
+    const { wakeContainer } = await import('../../container-runner.js');
+    const { getDb } = await import('../../db/connection.js');
+
+    await routeInbound(groupMention('chat-engage-3'));
+    await new Promise((r) => setTimeout(r, 10));
+    const pending1 = getDb().prepare('SELECT messaging_group_id FROM pending_channel_approvals').get() as {
+      messaging_group_id: string;
+    };
+    await approveConnect(pending1.messaging_group_id);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const mga = getDb()
+      .prepare('SELECT id, engage_mode FROM messaging_group_agents WHERE messaging_group_id = ?')
+      .get(pending1.messaging_group_id) as { id: string; engage_mode: string };
+    expect(mga.engage_mode).toBe('mention');
+
+    (wakeContainer as unknown as ReturnType<typeof vi.fn>).mockClear();
+
+    for (const handler of getResponseHandlers()) {
+      const claimed = await handler({
+        questionId: `engage:${mga.id}`,
+        value: 'engage:always',
+        userId: 'owner',
+        channelType: 'telegram',
+        platformId: 'dm-owner',
+        threadId: null,
+      });
+      if (claimed) break;
+    }
+
+    const patched = getDb()
+      .prepare('SELECT engage_mode, engage_pattern FROM messaging_group_agents WHERE id = ?')
+      .get(mga.id) as { engage_mode: string; engage_pattern: string };
+    expect(patched.engage_mode).toBe('pattern');
+    expect(patched.engage_pattern).toBe('.');
+    expect(wakeContainer).toHaveBeenCalled();
+  });
 });

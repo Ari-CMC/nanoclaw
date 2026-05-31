@@ -19,6 +19,7 @@ import { recordDroppedMessage } from '../../db/dropped-messages.js';
 import { getAgentGroup, getAllAgentGroups } from '../../db/agent-groups.js';
 import {
   createMessagingGroupAgent,
+  getMessagingGroupAgent,
   setMessagingGroupDeniedAt,
   updateMessagingGroupAgent,
 } from '../../db/messaging-groups.js';
@@ -76,6 +77,7 @@ interface PendingEngageMode {
   mgaId: string;
   agentGroupId: string;
   messagingGroupId: string;
+  threadId: string | null;
   dmChannelType: string;
   dmPlatformId: string;
   ttlTimer: NodeJS.Timeout;
@@ -207,7 +209,12 @@ async function handleEngageModeResponse(payload: ResponsePayload): Promise<boole
       return true;
     }
 
-    const session = findSessionForAgent(pending.agentGroupId, pending.messagingGroupId, null);
+    // Mirror session-manager's normalization: `shared` session_mode keys
+    // sessions by (agent, mg, NULL) regardless of the inbound thread, while
+    // `per-thread` keys by the raw threadId.
+    const wiring = getMessagingGroupAgent(pending.mgaId);
+    const lookupThreadId = wiring?.session_mode === 'per-thread' ? pending.threadId : null;
+    const session = findSessionForAgent(pending.agentGroupId, pending.messagingGroupId, lookupThreadId);
     if (session) {
       try {
         await wakeContainer(session);
@@ -713,6 +720,7 @@ async function handleChannelApprovalResponse(payload: ResponsePayload): Promise<
       mgaId,
       agentGroupId: targetAgentGroupId,
       messagingGroupId: row.messaging_group_id,
+      threadId: event.threadId,
       dmChannelType: approverDm.channel_type,
       dmPlatformId: approverDm.platform_id,
     });
@@ -846,6 +854,7 @@ setMessageInterceptor(async (event: InboundEvent): Promise<boolean> => {
       mgaId,
       agentGroupId: ag.id,
       messagingGroupId: row.messaging_group_id,
+      threadId: originalEvent.threadId,
       dmChannelType: dmForCard.channel_type,
       dmPlatformId: dmForCard.platform_id,
     });

@@ -615,4 +615,53 @@ describe('engage-mode follow-up card', () => {
     expect(patched.engage_pattern).toBe('.');
     expect(wakeContainer).toHaveBeenCalled();
   });
+
+  it('engage:mention response leaves wiring unchanged and confirms', async () => {
+    const { routeInbound } = await import('../../router.js');
+    const { getResponseHandlers } = await import('../../response-registry.js');
+    const { getDb } = await import('../../db/connection.js');
+
+    await routeInbound(groupMention('chat-engage-4'));
+    await new Promise((r) => setTimeout(r, 10));
+    const pending1 = getDb().prepare('SELECT messaging_group_id FROM pending_channel_approvals').get() as {
+      messaging_group_id: string;
+    };
+    await approveConnect(pending1.messaging_group_id);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const mga = getDb()
+      .prepare('SELECT id, engage_mode FROM messaging_group_agents WHERE messaging_group_id = ?')
+      .get(pending1.messaging_group_id) as { id: string; engage_mode: string };
+
+    deliverMock.mockClear();
+
+    for (const handler of getResponseHandlers()) {
+      const claimed = await handler({
+        questionId: `engage:${mga.id}`,
+        value: 'engage:mention',
+        userId: 'owner',
+        channelType: 'telegram',
+        platformId: 'dm-owner',
+        threadId: null,
+      });
+      if (claimed) break;
+    }
+
+    const unchanged = getDb()
+      .prepare('SELECT engage_mode, engage_pattern FROM messaging_group_agents WHERE id = ?')
+      .get(mga.id) as { engage_mode: string; engage_pattern: string | null };
+    expect(unchanged.engage_mode).toBe('mention');
+    expect(unchanged.engage_pattern).toBeNull();
+
+    const confirm = deliverMock.mock.calls.find(([, , , kind, content]) => {
+      if (kind !== 'chat-sdk') return false;
+      try {
+        const payload = JSON.parse(content as string);
+        return typeof payload.text === 'string' && payload.text.includes('mention-only');
+      } catch {
+        return false;
+      }
+    });
+    expect(confirm).toBeDefined();
+  });
 });

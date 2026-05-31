@@ -832,34 +832,35 @@ setMessageInterceptor(async (event: InboundEvent): Promise<boolean> => {
     });
   }
 
+  const approverDm = await ensureUserDm(row.approver_user_id);
+
   const adapter = getDeliveryAdapter();
-  if (adapter) {
-    const dm = await ensureUserDm(row.approver_user_id);
-    if (dm) {
-      adapter
-        .deliver(
-          dm.channel_type,
-          dm.platform_id,
-          null,
-          'chat-sdk',
-          JSON.stringify({ text: `✅ Agent "${ag.name}" created and connected.` }),
-        )
-        .catch(() => {});
-    }
+  if (adapter && approverDm) {
+    adapter
+      .deliver(
+        approverDm.channel_type,
+        approverDm.platform_id,
+        null,
+        'chat-sdk',
+        JSON.stringify({ text: `✅ Agent "${ag.name}" created and connected.` }),
+      )
+      .catch(() => {});
   }
 
-  const dmForCard = await ensureUserDm(row.approver_user_id);
-  if (dmForCard) {
-    await deliverEngageModeCard(userId, {
+  if (approverDm) {
+    await deliverEngageModeCard(row.approver_user_id, {
       mgaId,
       agentGroupId: ag.id,
       messagingGroupId: row.messaging_group_id,
       threadId: originalEvent.threadId,
-      dmChannelType: dmForCard.channel_type,
-      dmPlatformId: dmForCard.platform_id,
+      dmChannelType: approverDm.channel_type,
+      dmPlatformId: approverDm.platform_id,
     });
   } else {
-    log.warn('engage-mode card skipped — no DM for approver', { approverId: userId, mgaId });
+    log.warn('engage-mode card skipped — no DM for approver', {
+      approverId: row.approver_user_id,
+      mgaId,
+    });
   }
   return true;
 });

@@ -4,7 +4,7 @@
  *
  * Covers:
  *  - Mention on an unwired channel fires an owner-approval card
- *  - DM on an unwired channel fires a card (engage_mode will default to pattern='.')
+ *  - DM on an unwired channel fires a card (wiring defaults to engage_mode='mention'; the approver can flip to always-on via the follow-up card)
  *  - In-flight dedup: second mention while a card is pending doesn't spam
  *  - Approve: wiring created with correct defaults, triggering sender added
  *    as member, replay wakes the container
@@ -248,7 +248,7 @@ describe('unknown-channel registration flow', () => {
     expect(wakeContainer).toHaveBeenCalled();
   });
 
-  it('approve on a DM wires with pattern="." defaults', async () => {
+  it('approve on a DM wires with engage_mode=mention defaults', async () => {
     const { routeInbound } = await import('../../router.js');
     const { getResponseHandlers } = await import('../../response-registry.js');
 

@@ -17,7 +17,13 @@
  */
 import { recordDroppedMessage } from '../../db/dropped-messages.js';
 import { getAgentGroup, getAllAgentGroups } from '../../db/agent-groups.js';
-import { createMessagingGroupAgent, setMessagingGroupDeniedAt } from '../../db/messaging-groups.js';
+import {
+  createMessagingGroupAgent,
+  setMessagingGroupDeniedAt,
+  updateMessagingGroupAgent,
+} from '../../db/messaging-groups.js';
+import { findSessionForAgent } from '../../db/sessions.js';
+import { wakeContainer } from '../../container-runner.js';
 import {
   routeInbound,
   setAccessGate,
@@ -63,6 +69,76 @@ interface PendingNameInput {
   dmPlatformId: string;
 }
 const awaitingNameInput = new Map<string, PendingNameInput>();
+
+// ── Engage-mode follow-up (Card 2) ──
+
+interface PendingEngageMode {
+  mgaId: string;
+  agentGroupId: string;
+  messagingGroupId: string;
+  dmChannelType: string;
+  dmPlatformId: string;
+  ttlTimer: NodeJS.Timeout;
+}
+
+const awaitingEngageMode = new Map<string /* approverUserId */, PendingEngageMode>();
+const ENGAGE_MODE_TTL_MS = 5 * 60 * 1000;
+const ENGAGE_QUESTION_PREFIX = 'engage:';
+const ENGAGE_MENTION_VALUE = 'engage:mention';
+const ENGAGE_ALWAYS_VALUE = 'engage:always';
+
+async function deliverEngageModeCard(
+  approverUserId: string,
+  entry: Omit<PendingEngageMode, 'ttlTimer'>,
+): Promise<void> {
+  const adapter = getDeliveryAdapter();
+  if (!adapter) {
+    log.error('engage-mode card: no delivery adapter', { mgaId: entry.mgaId });
+    return;
+  }
+
+  const prior = awaitingEngageMode.get(approverUserId);
+  if (prior) clearTimeout(prior.ttlTimer);
+
+  const ttlTimer = setTimeout(() => {
+    awaitingEngageMode.delete(approverUserId);
+    log.info('engage-mode card: pending entry TTL expired', {
+      approverUserId,
+      mgaId: entry.mgaId,
+    });
+  }, ENGAGE_MODE_TTL_MS);
+
+  awaitingEngageMode.set(approverUserId, { ...entry, ttlTimer });
+
+  try {
+    await adapter.deliver(
+      entry.dmChannelType,
+      entry.dmPlatformId,
+      null,
+      'chat-sdk',
+      JSON.stringify({
+        type: 'ask_question',
+        questionId: `${ENGAGE_QUESTION_PREFIX}${entry.mgaId}`,
+        title: '⚙️ Trigger mode',
+        question: 'When should I respond in this chat?',
+        options: [
+          {
+            label: 'Only when @-mentioned',
+            value: ENGAGE_MENTION_VALUE,
+            selectedLabel: 'Set to mention-only',
+          },
+          {
+            label: 'Every message',
+            value: ENGAGE_ALWAYS_VALUE,
+            selectedLabel: 'Set to always-on',
+          },
+        ],
+      }),
+    );
+  } catch (err) {
+    log.error('engage-mode card delivery failed', { mgaId: entry.mgaId, err });
+  }
+}
 
 function extractAndUpsertUser(event: InboundEvent): string | null {
   let content: Record<string, unknown>;
@@ -515,6 +591,19 @@ async function handleChannelApprovalResponse(payload: ResponsePayload): Promise<
       messagingGroupId: row.messaging_group_id,
       err,
     });
+  }
+
+  const approverDm = await ensureUserDm(approverId);
+  if (approverDm) {
+    await deliverEngageModeCard(approverId, {
+      mgaId,
+      agentGroupId: targetAgentGroupId,
+      messagingGroupId: row.messaging_group_id,
+      dmChannelType: approverDm.channel_type,
+      dmPlatformId: approverDm.platform_id,
+    });
+  } else {
+    log.warn('engage-mode card skipped — no DM for approver', { approverId, mgaId });
   }
   return true;
 }

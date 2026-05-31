@@ -470,3 +470,54 @@ describe('no-owner / no-agent failure modes', () => {
     expect(count).toBe(0);
   });
 });
+
+describe('engage-mode follow-up card', () => {
+  async function approveConnect(messagingGroupId: string, agentId = 'ag-1') {
+    const { getResponseHandlers } = await import('../../response-registry.js');
+    for (const handler of getResponseHandlers()) {
+      const claimed = await handler({
+        questionId: messagingGroupId,
+        value: `connect:${agentId}`,
+        userId: 'owner',
+        channelType: 'telegram',
+        platformId: 'dm-owner',
+        threadId: null,
+      });
+      if (claimed) break;
+    }
+  }
+
+  it('delivers an engage-mode card after connect-to-existing', async () => {
+    const { routeInbound } = await import('../../router.js');
+    await routeInbound(groupMention('chat-engage-1'));
+    await new Promise((r) => setTimeout(r, 10));
+
+    const { getDb } = await import('../../db/connection.js');
+    const pending = getDb().prepare('SELECT messaging_group_id FROM pending_channel_approvals').get() as {
+      messaging_group_id: string;
+    };
+
+    deliverMock.mockClear();
+    await approveConnect(pending.messaging_group_id);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const card2Call = deliverMock.mock.calls.find(([, , , kind, content]) => {
+      if (kind !== 'chat-sdk') return false;
+      try {
+        const payload = JSON.parse(content as string);
+        return payload.type === 'ask_question' && String(payload.questionId).startsWith('engage:');
+      } catch {
+        return false;
+      }
+    });
+    expect(card2Call).toBeDefined();
+
+    const [, platformId, , , content] = card2Call!;
+    expect(platformId).toBe('dm-owner');
+    const payload = JSON.parse(content as string);
+    expect(payload.title).toBe('⚙️ Trigger mode');
+    expect(payload.options).toHaveLength(2);
+    expect(payload.options[0].value).toBe('engage:mention');
+    expect(payload.options[1].value).toBe('engage:always');
+  });
+});

@@ -19,8 +19,9 @@
  *
  * On connect (handler in index.ts):
  *   - Create `messaging_group_agents` with defaults
- *     (mention-sticky for groups / pattern='.' for DMs,
- *      sender_scope='known', ignored_message_policy='accumulate')
+ *     (engage_mode='mention' for both groups and DMs; the approver gets
+ *      a follow-up "Trigger mode" card to flip to pattern='.' if they
+ *      want always-on. sender_scope='known', ignored_message_policy='accumulate'.)
  *   - Add the triggering sender to `agent_group_members` so sender_scope
  *     doesn't bounce the replayed message into a sender-approval cascade
  *   - Delete the pending row, replay the original event

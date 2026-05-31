@@ -664,4 +664,33 @@ describe('engage-mode follow-up card', () => {
     });
     expect(confirm).toBeDefined();
   });
+
+  it('engage-mode response with no pending entry sends fallback DM', async () => {
+    const { getResponseHandlers } = await import('../../response-registry.js');
+
+    deliverMock.mockClear();
+
+    for (const handler of getResponseHandlers()) {
+      const claimed = await handler({
+        questionId: 'engage:mga-stale-xyz',
+        value: 'engage:always',
+        userId: 'owner',
+        channelType: 'telegram',
+        platformId: 'dm-owner',
+        threadId: null,
+      });
+      if (claimed) break;
+    }
+
+    const fallback = deliverMock.mock.calls.find(([, , , kind, content]) => {
+      if (kind !== 'chat-sdk') return false;
+      try {
+        const payload = JSON.parse(content as string);
+        return typeof payload.text === 'string' && payload.text.includes('ncl wirings update');
+      } catch {
+        return false;
+      }
+    });
+    expect(fallback).toBeDefined();
+  });
 });

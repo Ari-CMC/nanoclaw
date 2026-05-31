@@ -169,7 +169,8 @@ Added to `src/modules/permissions/channel-approval.test.ts`:
 | File | Change |
 |---|---|
 | `src/modules/permissions/index.ts` | Add `awaitingEngageMode` Map, Card 2 delivery in both branches, `handleEngageModeResponse`, register the handler. |
-| `src/modules/permissions/channel-approval.test.ts` | Update existing tests if needed; add the seven cases above. |
+| `src/modules/permissions/channel-approval.test.ts` | Update existing tests if needed; add the cases above. |
+| `src/modules/permissions/channel-approval.ts` | Update stale header comment (lines ~22–24) that describes wiring defaults as "mention-sticky for groups / pattern='.' for DMs". The code hard-codes `mention` for both today; after this change, defaults remain `mention` unless the approver picks "Every message" on Card 2. |
 
 No other files touched. No migration. No CLI surface change.
 

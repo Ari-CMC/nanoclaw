@@ -693,4 +693,61 @@ describe('engage-mode follow-up card', () => {
     });
     expect(fallback).toBeDefined();
   });
+
+  it('pending engage-mode entry is cleared after the TTL expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const { routeInbound } = await import('../../router.js');
+      const { getResponseHandlers } = await import('../../response-registry.js');
+      const { getDb } = await import('../../db/connection.js');
+
+      await routeInbound(groupMention('chat-engage-ttl'));
+      await vi.advanceTimersByTimeAsync(10);
+      const pending1 = getDb().prepare('SELECT messaging_group_id FROM pending_channel_approvals').get() as {
+        messaging_group_id: string;
+      };
+      await approveConnect(pending1.messaging_group_id);
+      await vi.advanceTimersByTimeAsync(10);
+
+      const mga = getDb()
+        .prepare('SELECT id FROM messaging_group_agents WHERE messaging_group_id = ?')
+        .get(pending1.messaging_group_id) as { id: string };
+
+      // Fast-forward past the 5-min TTL.
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 100);
+
+      deliverMock.mockClear();
+
+      // Now tap Card 2 — should hit the fallback path because TTL purged the entry.
+      for (const handler of getResponseHandlers()) {
+        const claimed = await handler({
+          questionId: `engage:${mga.id}`,
+          value: 'engage:always',
+          userId: 'owner',
+          channelType: 'telegram',
+          platformId: 'dm-owner',
+          threadId: null,
+        });
+        if (claimed) break;
+      }
+
+      const after = getDb().prepare('SELECT engage_mode FROM messaging_group_agents WHERE id = ?').get(mga.id) as {
+        engage_mode: string;
+      };
+      expect(after.engage_mode).toBe('mention');
+
+      const fallback = deliverMock.mock.calls.find(([, , , kind, content]) => {
+        if (kind !== 'chat-sdk') return false;
+        try {
+          const payload = JSON.parse(content as string);
+          return typeof payload.text === 'string' && payload.text.includes('ncl wirings update');
+        } catch {
+          return false;
+        }
+      });
+      expect(fallback).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -725,5 +725,18 @@ setMessageInterceptor(async (event: InboundEvent): Promise<boolean> => {
         .catch(() => {});
     }
   }
+
+  const dmForCard = await ensureUserDm(row.approver_user_id);
+  if (dmForCard) {
+    await deliverEngageModeCard(userId, {
+      mgaId,
+      agentGroupId: ag.id,
+      messagingGroupId: row.messaging_group_id,
+      dmChannelType: dmForCard.channel_type,
+      dmPlatformId: dmForCard.platform_id,
+    });
+  } else {
+    log.warn('engage-mode card skipped — no DM for approver', { approverId: userId, mgaId });
+  }
   return true;
 });

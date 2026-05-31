@@ -520,4 +520,58 @@ describe('engage-mode follow-up card', () => {
     expect(payload.options[0].value).toBe('engage:mention');
     expect(payload.options[1].value).toBe('engage:always');
   });
+
+  it('delivers an engage-mode card after create-new agent', async () => {
+    const { routeInbound } = await import('../../router.js');
+    const { getResponseHandlers } = await import('../../response-registry.js');
+
+    await routeInbound(groupMention('chat-engage-2'));
+    await new Promise((r) => setTimeout(r, 10));
+
+    const { getDb } = await import('../../db/connection.js');
+    const pending = getDb().prepare('SELECT messaging_group_id FROM pending_channel_approvals').get() as {
+      messaging_group_id: string;
+    };
+
+    // Click "Create new agent".
+    for (const handler of getResponseHandlers()) {
+      const claimed = await handler({
+        questionId: pending.messaging_group_id,
+        value: 'new_agent',
+        userId: 'owner',
+        channelType: 'telegram',
+        platformId: 'dm-owner',
+        threadId: null,
+      });
+      if (claimed) break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Reply with the agent name via the message interceptor.
+    deliverMock.mockClear();
+    await routeInbound({
+      channelType: 'telegram',
+      platformId: 'dm-owner',
+      threadId: null,
+      message: {
+        id: 'name-reply-1',
+        kind: 'chat' as const,
+        content: JSON.stringify({ senderId: 'owner', senderName: 'Owner', text: 'Bookkeeper' }),
+        timestamp: now(),
+        isMention: true,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const card2Call = deliverMock.mock.calls.find(([, , , kind, content]) => {
+      if (kind !== 'chat-sdk') return false;
+      try {
+        const payload = JSON.parse(content as string);
+        return payload.type === 'ask_question' && String(payload.questionId).startsWith('engage:');
+      } catch {
+        return false;
+      }
+    });
+    expect(card2Call).toBeDefined();
+  });
 });

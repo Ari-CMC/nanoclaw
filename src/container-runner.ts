@@ -301,6 +301,13 @@ function buildMounts(
     mounts.push({ hostPath: globalDir, containerPath: '/workspace/global', readonly: true });
   }
 
+  // Inbound attachments — channel adapters drop media here on the host; the
+  // formatter references /workspace/attachments/<name>, so the mount target
+  // must exist. RO: outbound files flow via message.files, not by writing here.
+  const attachmentsDir = path.join(DATA_DIR, 'attachments');
+  fs.mkdirSync(attachmentsDir, { recursive: true });
+  mounts.push({ hostPath: attachmentsDir, containerPath: '/workspace/attachments', readonly: true });
+
   // Shared CLAUDE.md — read-only, imported by the composed entry point via
   // the `.claude-shared.md` symlink inside the group dir.
   const sharedClaudeMd = path.join(process.cwd(), 'container', 'CLAUDE.md');
@@ -465,13 +472,23 @@ async function buildContainerArgs(
   }
 
   // Override entrypoint: run v2 entry point directly via Bun (no tsc, no stdin).
+  // `/app/entrypoint.sh` is bypassed here, so any setup steps it would have
+  // performed must be inlined into the `-c` command below.
   args.push('--entrypoint', 'bash');
 
   // Use per-agent-group image if one has been built, otherwise base image
   const imageTag = containerConfig.imageTag || CONTAINER_IMAGE;
   args.push(imageTag);
 
-  args.push('-c', 'exec bun run /app/src/index.ts');
+  // `mnemon setup` registers the Claude Code memory hooks into the
+  // mounted /home/node/.claude on every start (idempotent). It MUST run
+  // before exec — `command -v` makes the call optional so non-mnemon
+  // images still work. Output routed to stderr so it doesn't intrude on
+  // the agent-runner's stdout.
+  args.push(
+    '-c',
+    'if command -v mnemon >/dev/null 2>&1; then mnemon setup --target claude-code --yes --global >&2 || true; fi; exec bun run /app/src/index.ts',
+  );
 
   return args;
 }

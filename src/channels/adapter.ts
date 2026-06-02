@@ -98,6 +98,7 @@ export interface OutboundMessage {
   kind: string;
   content: unknown; // parsed JSON from messages_out
   files?: OutboundFile[]; // file attachments from the session outbox
+  agentGroupId?: string; // source agent group, lets adapters use per-group identity (e.g. assistant_name prefix)
 }
 
 /** Discovered conversation info (from syncConversations). */

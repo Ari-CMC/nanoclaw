@@ -41,8 +41,11 @@ import type { GroupMetadata, WAMessageKey, WAMessage, WASocket } from '@whiskeys
 
 import { isSafeAttachmentName } from '../attachment-safety.js';
 import { ASSISTANT_HAS_OWN_NUMBER, ASSISTANT_NAME, DATA_DIR } from '../config.js';
+import { getContainerConfig } from '../db/container-configs.js';
+import { getAgentGroup } from '../db/agent-groups.js';
 import { readEnvFile } from '../env.js';
 import { log } from '../log.js';
+import { transcribeVoiceNote } from '../transcription.js';
 import { registerChannelAdapter } from './channel-registry.js';
 import { normalizeOptions, type NormalizedOption } from './ask-question.js';
 import type { ChannelAdapter, ChannelSetup, ConversationInfo, InboundMessage, OutboundMessage } from './adapter.js';
@@ -105,6 +108,22 @@ const PENDING_QUESTIONS_MAX = 64;
 /** Normalize an option label to a slash command: "Approve" → "/approve" */
 function optionToCommand(option: string): string {
   return '/' + option.toLowerCase().replace(/\s+/g, '-');
+}
+
+/**
+ * Resolve the assistant name for an outbound prefix.
+ *
+ * Per-group `container_configs.assistant_name` is the source of truth in v2;
+ * the global ASSISTANT_NAME from env is only used when no agent group is
+ * supplied (legacy callers, ask_question prompts without a session, etc.)
+ * or when the group has no override and no display name.
+ */
+function resolveAssistantName(agentGroupId?: string): string {
+  if (!agentGroupId) return ASSISTANT_NAME;
+  const cfg = getContainerConfig(agentGroupId);
+  if (cfg?.assistant_name) return cfg.assistant_name;
+  const group = getAgentGroup(agentGroupId);
+  return group?.name ?? ASSISTANT_NAME;
 }
 
 // --- Markdown → WhatsApp formatting ---
@@ -231,6 +250,31 @@ export function isBotMentionedInGroup(
     const bare = jid.split(':')[0];
     return bare === botPhoneJid || bare === botLidJid;
   });
+}
+
+/**
+ * Detect a plain-text @-mention of the assistant by name (e.g. "@kop").
+ * Case-insensitive, word-boundary match against the configured ASSISTANT_NAME.
+ *
+ * Complements isBotMentionedInGroup (JID-based): two cases the JID check
+ * doesn't cover —
+ *   1. Shared-number mode: tap-mentions are ambiguous between bot and
+ *      operator, so senders are documented as needing to type the trigger
+ *      as literal text. That text needs to count as a mention.
+ *   2. Unwired groups: the engage_pattern wiring fires AFTER routing
+ *      reaches the agent fan-out, so it can't rescue a text "@kop" in a
+ *      group with no messaging_groups row — the router short-circuits on
+ *      !isMention before any wiring is consulted. Treating plain-text
+ *      "@<assistantName>" as a mention here lets the unwired group hit
+ *      the auto-create + approval-card path (issue: kop tag in groups).
+ *
+ * Exported for unit testing.
+ */
+export function isAssistantNameInText(content: string, assistantName: string | undefined): boolean {
+  if (!content || !assistantName) return false;
+  const escaped = assistantName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|[^\\w])@${escaped}(?:$|[^\\w])`, 'i');
+  return re.test(content);
 }
 
 /**
@@ -433,7 +477,7 @@ registerChannelAdapter('whatsapp', {
       }
     }
 
-    /** Download media from an inbound message, save to /workspace/attachments/. */
+    /** Download inbound media. Saved to <DATA_DIR>/attachments/ on the host; visible to agents at /workspace/attachments/ via the bind mount in container-runner.ts. */
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     async function downloadInboundMedia(
       msg: WAMessage,
@@ -699,6 +743,30 @@ registerChannelAdapter('whatsapp', {
             // Download media attachments (images, video, audio, documents)
             const attachments = await downloadInboundMedia(msg, normalized);
 
+            // Voice note transcription: if this is a push-to-talk audio
+            // message (audioMessage.ptt=true) and we have an OpenAI key,
+            // transcribe the downloaded .ogg and prepend the transcript so
+            // the agent reads it as text. Music / forwarded audio (ptt=false)
+            // is left as a regular attachment.
+            if (normalized.audioMessage?.ptt === true) {
+              const audioAttachment = attachments.find((a) => a.type === 'audio');
+              if (audioAttachment) {
+                const audioPath = path.join(DATA_DIR, audioAttachment.localPath);
+                try {
+                  const buf = fs.readFileSync(audioPath);
+                  const transcript = await transcribeVoiceNote(buf, audioAttachment.name);
+                  if (transcript) {
+                    content = content ? `[Voice: ${transcript}]\n${content}` : `[Voice: ${transcript}]`;
+                  } else {
+                    content = content || '[Voice Message - transcription unavailable]';
+                  }
+                } catch (err) {
+                  log.warn('Failed to read voice note for transcription', { err, audioPath });
+                  content = content || '[Voice Message - transcription failed]';
+                }
+              }
+            }
+
             // Skip empty protocol messages (no text and no attachments)
             if (!content && attachments.length === 0) continue;
 
@@ -744,11 +812,18 @@ registerChannelAdapter('whatsapp', {
               }
             }
 
-            // Detect explicit @-mentions of the bot in groups. Detail in
-            // isBotMentionedInGroup(); short version is contextInfo.mentionedJid
-            // on text + caption-bearing messages, matched against the bot's
-            // phone JID and LID (#2560).
-            const botMentionedInGroup = isGroup && isBotMentionedInGroup(normalized, botPhoneJid, botLidUser);
+            // Detect explicit @-mentions of the bot in groups. Two paths:
+            //   1. Platform @-tag via contact picker → contextInfo.mentionedJid
+            //      matched against bot phone JID + LID (#2560).
+            //   2. Plain-text "@<ASSISTANT_NAME>" in the body — needed for
+            //      shared-number mode (tap-mentions are ambiguous, so users
+            //      type the trigger) and for unwired groups (engage_pattern
+            //      wirings run after routing, so they can't rescue an
+            //      unwired group from the router's !isMention short-circuit).
+            const botMentionedInGroup =
+              isGroup &&
+              (isBotMentionedInGroup(normalized, botPhoneJid, botLidUser) ||
+                isAssistantNameInText(content, ASSISTANT_NAME));
 
             const inbound: InboundMessage = {
               id: msg.key.id || `wa-${Date.now()}`,
@@ -886,7 +961,8 @@ registerChannelAdapter('whatsapp', {
 
         if (text) {
           const { text: formatted, mentions } = formatWhatsApp(text);
-          const prefixed = ASSISTANT_HAS_OWN_NUMBER ? formatted : `${ASSISTANT_NAME}: ${formatted}`;
+          const assistantName = resolveAssistantName(message.agentGroupId);
+          const prefixed = ASSISTANT_HAS_OWN_NUMBER ? formatted : `${assistantName}: ${formatted}`;
           return sendRawMessage(platformId, prefixed, mentions);
         }
       },

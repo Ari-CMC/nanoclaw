@@ -40,6 +40,12 @@ sessions (agent_group_id + messaging_group_id + thread_id → per-session contai
 
 Privilege is user-level (owner/admin), not agent-group-level. See [docs/isolation-model.md](docs/isolation-model.md) for the three isolation levels (`agent-shared`, `shared`, separate agents).
 
+## Routing — the silent accumulate trap
+
+Channel-registration approval creates wirings with `engage_mode='mention'` + `ignored_message_policy='accumulate'` (`src/modules/permissions/index.ts:672, :790`). Inbound messages that don't match the engage rule land in `messages_in` with `trigger=0` — **they are not dropped**; they ride along as accumulated context on the next triggered wake, per `getPendingMessages` in `container/agent-runner/src/db/messages-in.ts:54-64`.
+
+Symptom: "the agent doesn't respond to me in this group." The host has the message, the container would see it on the next wake, and `dropped-messages` / `nanoclaw.error.log` are clean. Diagnostic: `logs/nanoclaw.log` shows `Message routed ... wake=false` (`src/router.ts:461`). Fix: `ncl wirings update --id <id>` to broaden the engage rule, or send a triggering message so the accumulated rows wake the container.
+
 ## Two-DB Session Split
 
 Each session has **two** SQLite files under `data/v2-sessions/<session_id>/`:
@@ -183,6 +189,10 @@ onecli secrets list                                    # all vault secrets (with
 
 If you've just enabled `mode all`, no container restart is needed — the gateway looks up secrets per request, so the next API call from the running container will see the new credentials.
 
+### Gotcha: the `onecli-gateway` container skill is mounted unconditionally
+
+`container/skills/` is bind-mounted RO to `/app/skills` in every container (`src/container-runner.ts:327-330`) and groups with the default `skills: 'all'` config get `onecli-gateway` symlinked in regardless of whether OneCLI is wired (`syncSkillSymlinks`, `src/container-runner.ts:351-406`). When `ONECLI_API_KEY` is unset, the gateway block at `:432` is skipped — but the agent still reads `container/skills/onecli-gateway/SKILL.md` and learns to offer "secure gateway, one-tap link" credential flows it can't deliver. Until the symlink is gated on `ONECLI_API_KEY`, either keep OneCLI enabled or set the group's `skills` config to exclude `onecli-gateway` to avoid false-promise replies.
+
 ### Requiring approval for credential use
 
 Approval-gating credentialed actions is a **two-sided** flow:
@@ -268,6 +278,7 @@ Check these first when something goes wrong:
 | Host logs | `logs/nanoclaw.error.log` first (delivery failures, crash-loop backoff, warnings), then `logs/nanoclaw.log` for the full routing chain |
 | Setup logs | `logs/setup.log` (overall), `logs/setup-steps/*.log` (per-step: bootstrap, environment, container, onecli, mounts, service, etc.) |
 | Session DBs | `data/v2-sessions/<agent-group>/<session>/` — `inbound.db` (`messages_in`: did the message reach the container?), `outbound.db` (`messages_out`: did the agent produce a response?) |
+| Container spawn crashes, health looks green | `~/.config/nanoclaw/mount-allowlist.json` must have object entries `{path: "..."}`, not bare strings. The loader only validates `Array.isArray(allowedRoots)`; bad entries crash every spawn at `src/modules/mount-security/index.ts:173` (`expandPath(undefined)`). Allowlist is cached in-process — restart the service after editing. |
 
 Note: container logs are lost after the container exits (`--rm` flag). If the agent silently failed inside the container, there's no persistent log to inspect.
 
@@ -312,7 +323,7 @@ The agent container runs on **Bun**; the host runs on **Node** (pnpm). They comm
 - **Writing a new named-param SQL insert/update in the container** → use `$name` in both SQL and JS keys: `.run({ $id: msg.id })`. `bun:sqlite` does not auto-strip the prefix the way `better-sqlite3` does on the host. Positional `?` params work normally.
 - **Adding a test in `container/agent-runner/src/`** → import from `bun:test`, not `vitest`. Vitest runs on Node and can't load `bun:sqlite`. `vitest.config.ts` excludes this tree.
 - **Adding a Node CLI the agent invokes at runtime** (like `agent-browser`, `claude-code`, `vercel`) → put it in the Dockerfile's pnpm global-install block, pinned to an exact version via a new `ARG`. Don't use `bun install -g` — that bypasses the pnpm supply-chain policy.
-- **Changing the Dockerfile entrypoint or the dynamic-spawn command** (`src/container-runner.ts` line ~301) → keep `exec bun ...` so signals forward cleanly. The image has no `/app/dist`; don't reintroduce a tsc build step.
+- **Changing the Dockerfile entrypoint or the dynamic-spawn command** (`src/container-runner.ts` lines 474-490) → keep `exec bun ...` so signals forward cleanly. The image has no `/app/dist`; don't reintroduce a tsc build step. **`container/entrypoint.sh` is dead code at runtime** — the runner passes `--entrypoint bash` and runs the bun command inline via `-c`, bypassing the Dockerfile's ENTRYPOINT. Any per-spawn setup must be inlined into that `-c` command, not added to `entrypoint.sh`.
 - **Changing session-DB pragmas** (`container/agent-runner/src/db/connection.ts`) → `journal_mode=DELETE` is load-bearing for cross-mount visibility. Read the comment block at the top of the file first.
 
 ## CJK font support

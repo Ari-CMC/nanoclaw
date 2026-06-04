@@ -41,3 +41,7 @@ All findings above are new — this is the first postflight, so there are no pri
 - Skills-live-at-`.claude/skills/` (codebase fact)
 - `format:fix` pre-commit sweep on every commit (codebase fact)
 - The writing-skills Iron Law category gap (meta finding about a sibling skill)
+
+## Promoted to CLAUDE.md
+
+- 2026-06-04: Husky pre-commit runs `pnpm format:fix` over `src/**/*.ts` on every commit (corroborated by `2026-06-04-run-gabai-skill.md`) → `Development`

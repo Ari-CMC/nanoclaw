@@ -86,13 +86,17 @@ For ad-hoc queries from skills or scripts, use the in-tree wrapper rather than t
 
 ## Admin CLI (`ncl`)
 
-`ncl` queries and modifies the central DB — agent groups, messaging groups, wirings, users, roles, and more. On the host it connects via Unix socket (`src/cli/socket-server.ts`); inside containers it uses the session DB transport (`container/agent-runner/src/cli/ncl.ts`).
+`ncl` queries and modifies the central DB — agent groups, messaging groups, wirings, users, roles, and more. On the host it connects via the admin Unix socket `data/ncl.sock` (`src/cli/socket-server.ts`); inside containers it uses the session DB transport (`container/agent-runner/src/cli/ncl.ts`). Don't confuse `data/ncl.sock` with `data/cli.sock` — the latter is the `cli` *channel* socket that `pnpm run chat` writes to.
 
 ```
-ncl <resource> <verb> [<id>] [--flags]
+ncl <resource> <verb> [--id <id>] [--flags]
 ncl <resource> help
 ncl help
 ```
+
+**Flag conventions — easy to get wrong:**
+- All ids are passed as `--id <id>`. Positional ids (e.g. `ncl groups get ag-…`) silently map to a non-existent subcommand and error with `no command "groups-get-ag-…"`. Same for `update`, `restart`, `delete`, etc.
+- Unrecognized flags are *passed through* to the verb handler — there is no universal `--help` short-circuit. `ncl groups restart --id <id> --help` **executes the restart**. To learn a verb's flags, use `ncl <resource> help`, not `--help` on the verb.
 
 | Resource | Verbs | What it is |
 |----------|-------|------------|
@@ -239,6 +243,10 @@ cd container/agent-runner && bun test      # Container tests (bun:test)
 ```
 
 Container typecheck is a separate tsconfig — if you edit `container/agent-runner/src/`, run `pnpm exec tsc -p container/agent-runner/tsconfig.json --noEmit` from root (or `bun run typecheck` from `container/agent-runner/`).
+
+**Local end-to-end smoke.** The default install seeds a `Terminal Agent` (folder `_ping-test`) wired to messaging group `cli/local`. `pnpm run chat "<text>"` (`scripts/chat.ts`) sends through that wiring and prints the reply — the fastest way to confirm host → router → container → Claude → reply works without any external channel. The `/run-gabai` skill (`.claude/skills/run-gabai/driver.sh`) wraps this and the other smoke surfaces.
+
+**Pre-commit hook.** Husky runs `pnpm format:fix` (prettier over `src/**/*.ts`) on every commit, regardless of what's staged. Doc-only and skill-only commits still produce ~150 lines of "unchanged" prettier output — it's not a failure, just noise.
 
 Service management:
 ```bash

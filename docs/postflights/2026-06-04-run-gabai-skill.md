@@ -54,3 +54,9 @@ Session focus: Built `.claude/skills/run-gabai/` (SKILL.md + driver.sh) so futur
 
 - The `pnpm format:fix` pre-commit sweep on every commit (observed again on the skill commit; no new content).
 - Skills live at `.claude/skills/<name>/` and the `origin = Ari-CMC/GabAIv2` remote layout.
+
+## Promoted to CLAUDE.md
+
+- 2026-06-04: `ncl` flag conventions (every verb uses `--id <id>`; positional fails silently; unrecognized flags pass through to destructive verbs) → `Admin CLI (\`ncl\`)`
+- 2026-06-04: dual sockets under `data/` (`ncl.sock` admin vs `cli.sock` channel) → `Admin CLI (\`ncl\`)`
+- 2026-06-04: default `Terminal Agent` + `pnpm run chat` is the local end-to-end smoke → `Development`

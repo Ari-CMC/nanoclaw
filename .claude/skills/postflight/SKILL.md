@@ -116,6 +116,12 @@ In the "New findings" section:
 - If a finding is a stronger/contradicting version of a prior, list it as new and reference the prior: "Extends `2026-03-01-x.md` which said Y; this session showed Z"
 - If everything was already documented, write: `No new findings — all observations are covered by: <list of prior postflight filenames>`
 
+### 7. Offer to ingest learnings into CLAUDE.md
+
+After the postflight is written, ask the operator whether to run `/ingest-learnings` now. Use `AskUserQuestion` with **"Run /ingest-learnings now"** vs **"Skip — I'll run it later"**. If the postflight has zero new findings, skip this step entirely (nothing to ingest).
+
+If the operator chooses "Run now," invoke the `ingest-learnings` skill via the `Skill` tool. That skill takes over from there — it reads all postflights, picks promotable findings, edits `CLAUDE.md`, marks the source postflights, and runs `/claude-md-improver` to verify.
+
 ## Quality bar
 
 - **Specific and actionable.** "DB stuff is weird" is useless. "Container session DBs require `journal_mode=DELETE` for cross-mount visibility; WAL silently fails — see `container/agent-runner/src/db/connection.ts:14`" is useful.

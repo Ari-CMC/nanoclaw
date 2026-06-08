@@ -10,6 +10,7 @@
 import type Database from 'better-sqlite3';
 
 import { getRunningSessions, getActiveSessions, createPendingQuestion } from './db/sessions.js';
+import { getStatusTracker } from './status-reactions.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { getDb, hasTable } from './db/connection.js';
 import { getMessagingGroupByPlatform } from './db/messaging-groups.js';
@@ -176,6 +177,14 @@ async function drainSession(session: Session): Promise<void> {
   }
 
   try {
+    // Status reactions must advance even when there is no outbound message yet
+    // (🔄 working happens before any reply). Drive them before the early-return.
+    try {
+      driveStatusReactions(outDb);
+    } catch (err) {
+      log.debug('driveStatusReactions skipped (processing_ack may not exist yet)', { err });
+    }
+
     // Read all due messages from outbound.db (read-only)
     const allDue = getDueOutboundMessages(outDb);
     if (allDue.length === 0) return;
@@ -229,6 +238,24 @@ async function drainSession(session: Session): Promise<void> {
   } finally {
     outDb.close();
     inDb.close();
+  }
+}
+
+/**
+ * Drive automatic status reactions from processing_ack. Forward-only + idempotent:
+ * the tracker dedupes, so re-reading the same rows every poll tick is safe.
+ * Reads outbound.db (container-owned, opened read-only by the caller).
+ */
+function driveStatusReactions(outDb: Database.Database): void {
+  const tracker = getStatusTracker();
+  if (!tracker) return;
+  const rows = outDb
+    .prepare('SELECT message_id, status FROM processing_ack')
+    .all() as Array<{ message_id: string; status: string }>;
+  for (const r of rows) {
+    if (r.status === 'processing') tracker.markWorking(r.message_id);
+    else if (r.status === 'completed') tracker.markDone(r.message_id);
+    else if (r.status === 'failed') tracker.markFailed(r.message_id);
   }
 }
 
@@ -430,3 +457,6 @@ export function stopDeliveryPolls(): void {
   activePolling = false;
   sweepPolling = false;
 }
+
+/** @internal test-only export */
+export const __test_driveStatusReactions = driveStatusReactions;

@@ -11,6 +11,8 @@
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { StatusTracker, setStatusTracker, type ReactTarget } from './status-reactions.js';
+import { __test_driveStatusReactions as drive } from './delivery.js';
 
 vi.mock('./container-runner.js', () => ({
   wakeContainer: vi.fn().mockResolvedValue(undefined),
@@ -269,5 +271,38 @@ describe('deliverSessionMessages — permission check', () => {
     const delivered = getDeliveredIds(inDb);
     inDb.close();
     expect(delivered.has('out-unauth')).toBe(true);
+  });
+});
+
+describe('driveStatusReactions', () => {
+  it('maps processing_ack statuses to tracker transitions', async () => {
+    const sent: string[] = [];
+    const t = new StatusTracker({
+      persistDir: '/tmp',
+      minTransitionDelayMs: 0,
+      reactionBaseDelayMs: 0,
+      sendReaction: async (_target: ReactTarget, emoji: string) => {
+        sent.push(emoji);
+      },
+    });
+    const target: ReactTarget = {
+      channelType: 'whatsapp',
+      platformId: 'c@s.whatsapp.net',
+      rawMessageId: 'W1',
+      fromMe: false,
+    };
+    t.markArrived('m1:ag', target);
+    setStatusTracker(t);
+
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE processing_ack (message_id TEXT, status TEXT, status_changed TEXT)');
+    db.prepare('INSERT INTO processing_ack VALUES (?, ?, ?)').run('m1:ag', 'processing', '');
+    drive(db);
+    db.prepare("UPDATE processing_ack SET status = 'completed' WHERE message_id = 'm1:ag'").run();
+    drive(db);
+
+    await t.flush();
+    expect(sent).toEqual(['👀', '🔄', '✅']);
+    setStatusTracker(null);
   });
 });

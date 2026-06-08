@@ -13,7 +13,8 @@ import { migrateGroupsToClaudeLocal } from './claude-md-compose.js';
 import { initDb } from './db/connection.js';
 import { runMigrations } from './db/migrations/index.js';
 import { ensureContainerRuntimeRunning, cleanupOrphans } from './container-runtime.js';
-import { startActiveDeliveryPoll, startSweepDeliveryPoll, setDeliveryAdapter, stopDeliveryPolls } from './delivery.js';
+import { startActiveDeliveryPoll, startSweepDeliveryPoll, setDeliveryAdapter, stopDeliveryPolls, getDeliveryAdapter } from './delivery.js';
+import { StatusTracker, setStatusTracker, getStatusTracker } from './status-reactions.js';
 import { startHostSweep, stopHostSweep } from './host-sweep.js';
 import { routeInbound } from './router.js';
 import { log } from './log.js';
@@ -171,6 +172,24 @@ async function main(): Promise<void> {
   };
   setDeliveryAdapter(deliveryAdapter);
 
+  // Automatic status reactions (👀→🔄→✅/❌). Sends via the existing
+  // operation:'reaction' delivery path on whatever adapter owns the chat.
+  const statusTracker = new StatusTracker({
+    sendReaction: async (target, emoji) => {
+      const adapter = getDeliveryAdapter();
+      if (!adapter) return;
+      await adapter.deliver(target.channelType, target.platformId, null, 'action', JSON.stringify({
+        operation: 'reaction',
+        messageId: target.rawMessageId,
+        emoji,
+        participant: target.participant,
+        fromMe: target.fromMe,
+      }));
+    },
+  });
+  await statusTracker.recover();
+  setStatusTracker(statusTracker);
+
   // 5. Start delivery polls
   startActiveDeliveryPoll();
   startSweepDeliveryPoll();
@@ -198,6 +217,7 @@ async function shutdown(signal: string): Promise<void> {
   }
   stopDeliveryPolls();
   stopHostSweep();
+  await getStatusTracker()?.shutdown();
   await stopCliServer();
   try {
     await teardownChannelAdapters();

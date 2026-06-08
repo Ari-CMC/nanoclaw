@@ -19,6 +19,7 @@
  */
 import { getChannelAdapter } from './channels/channel-registry.js';
 import { gateCommand } from './command-gate.js';
+import { getStatusTracker } from './status-reactions.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { recordDroppedMessage } from './db/dropped-messages.js';
 import {
@@ -470,6 +471,17 @@ async function deliverToAgent(
   });
 
   if (wake) {
+    // 👀 the user's message the moment it is accepted for processing. Only on
+    // triggering messages — accumulated (trigger=0) messages get no entry so
+    // they never stick on 👀. Tracking id is the namespaced messages_in id;
+    // the react target carries the RAW platform message id.
+    getStatusTracker()?.markArrived(messageIdForAgent(event.message.id, agent.agent_group_id), {
+      channelType: deliveryAddr.channelType,
+      platformId: deliveryAddr.platformId,
+      rawMessageId: event.message.id ?? '',
+      fromMe: false,
+      participant: undefined,
+    });
     // Typing indicator + wake are only for the engaged branch; accumulated
     // messages sit silently until a real trigger fires.
     startTypingRefresh(session.id, session.agent_group_id, event.channelType, event.platformId, event.threadId);

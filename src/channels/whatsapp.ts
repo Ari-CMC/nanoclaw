@@ -341,6 +341,13 @@ registerChannelAdapter('whatsapp', {
     // Sent message cache for retry/re-encrypt requests
     const sentMessageCache = new Map<string, any>();
 
+    // Inbound key cache: maps the emitted message id → the full Baileys key
+    // Baileys actually delivered. Reactions must target a message with the
+    // EXACT key WhatsApp has on file (real remoteJid incl. LID, fromMe,
+    // participant); a reconstructed key is accepted by sendMessage but
+    // silently not applied. Bounded LRU.
+    const inboundKeyCache = new Map<string, WAMessageKey>();
+
     // Group metadata cache with TTL
     const groupMetadataCache = new Map<string, { metadata: GroupMetadata; expiresAt: number }>();
 
@@ -825,8 +832,17 @@ registerChannelAdapter('whatsapp', {
               (isBotMentionedInGroup(normalized, botPhoneJid, botLidUser) ||
                 isAssistantNameInText(content, ASSISTANT_NAME));
 
+            const inboundId = msg.key.id || `wa-${Date.now()}`;
+            // Cache the full Baileys key so reactions target this message with
+            // the exact key WhatsApp recognizes, not a reconstructed one.
+            inboundKeyCache.set(inboundId, msg.key);
+            if (inboundKeyCache.size > 1000) {
+              const oldest = inboundKeyCache.keys().next().value;
+              if (oldest !== undefined) inboundKeyCache.delete(oldest);
+            }
+
             const inbound: InboundMessage = {
-              id: msg.key.id || `wa-${Date.now()}`,
+              id: inboundId,
               kind: 'chat',
               // DMs are addressed to the bot by definition. Mark them as
               // platform-confirmed mentions so the router auto-creates an
@@ -916,17 +932,18 @@ registerChannelAdapter('whatsapp', {
         // and the bot's own messages; both default to the prior DM behaviour.
         if (content.operation === 'reaction' && content.messageId && content.emoji) {
           try {
-            const key: WAMessageKey = {
+            const cachedKey = inboundKeyCache.get(content.messageId as string);
+            const key: WAMessageKey = cachedKey ?? {
               remoteJid: platformId,
               id: content.messageId as string,
               fromMe: (content.fromMe as boolean) ?? false,
             };
-            if (content.participant) key.participant = content.participant as string;
-            await sock.sendMessage(platformId, {
+            if (!cachedKey && content.participant) key.participant = content.participant as string;
+            await sock.sendMessage(key.remoteJid ?? platformId, {
               react: { text: content.emoji as string, key },
             });
           } catch (err) {
-            log.debug('Failed to send reaction', { platformId, err });
+            log.warn('Failed to send reaction', { platformId, id: content.messageId, err });
           }
           return;
         }

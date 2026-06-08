@@ -43,6 +43,7 @@ import {
   type ContainerState,
 } from './db/session-db.js';
 import { log } from './log.js';
+import { getStatusTracker } from './status-reactions.js';
 import { openInboundDb, openOutboundDb, openOutboundDbRw, inboundDbPath, heartbeatPath } from './session-manager.js';
 import { isContainerRunning, killContainer, wakeContainer } from './container-runner.js';
 import type { Session } from './types.js';
@@ -197,6 +198,15 @@ async function sweepSession(session: Session): Promise<void> {
     // or wake failed). resetStuckProcessingRows itself is idempotent — it
     // skips messages already scheduled for a future retry.
     if (!alive && outDb) {
+      // Stamp ❌ on the user's message(s) before the stuck rows are reset for
+      // retry. The tracker is forward-only, so this no-ops for messages that
+      // already reached a terminal state (e.g. the container wrote 'failed').
+      const tracker = getStatusTracker();
+      if (tracker) {
+        for (const claim of getProcessingClaims(outDb)) {
+          tracker.markFailed(claim.message_id);
+        }
+      }
       resetStuckProcessingRows(inDb, outDb, session, 'container not running');
     }
 

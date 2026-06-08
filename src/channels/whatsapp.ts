@@ -911,14 +911,19 @@ registerChannelAdapter('whatsapp', {
           return msgId;
         }
 
-        // Reaction → emoji on a message
+        // Reaction → emoji on a message. messageId is the RAW platform message id.
+        // Optional participant/fromMe support correct targeting of group messages
+        // and the bot's own messages; both default to the prior DM behaviour.
         if (content.operation === 'reaction' && content.messageId && content.emoji) {
           try {
+            const key: WAMessageKey = {
+              remoteJid: platformId,
+              id: content.messageId as string,
+              fromMe: (content.fromMe as boolean) ?? false,
+            };
+            if (content.participant) key.participant = content.participant as string;
             await sock.sendMessage(platformId, {
-              react: {
-                text: content.emoji as string,
-                key: { remoteJid: platformId, id: content.messageId as string, fromMe: false },
-              },
+              react: { text: content.emoji as string, key },
             });
           } catch (err) {
             log.debug('Failed to send reaction', { platformId, err });

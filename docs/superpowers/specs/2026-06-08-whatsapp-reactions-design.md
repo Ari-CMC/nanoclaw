@@ -17,6 +17,42 @@ This is a **re-implementation**, not a merge. The v1 skill branch (`chabadlabs/s
 forks from a pre-v2 base (~1000 commits behind `main`), uses the v1 single-DB / IPC architecture
 and `npm`, and cannot be merged into v2. The design below reuses v2's existing plumbing instead.
 
+## REVISION 2026-06-08 — scope narrowed after code audit
+
+A code audit during plan-writing found that **capability #2 (on-demand reactions) already exists
+end-to-end in v2** and does **not** need to be built:
+
+- **`add_reaction` MCP tool** — `container/agent-runner/src/mcp-tools/core.ts:222`. Takes a numeric
+  message id + emoji, resolves the platform message id via `getMessageIdBySeq` (which handles
+  inbound messages: "for inbound messages, the ID is already the platform message ID"), and writes
+  an `operation: 'reaction'` outbound message.
+- **Reaction delivery** — `src/channels/whatsapp.ts:914-927` and `src/channels/chat-sdk-bridge.ts:381`
+  already turn `operation: 'reaction'` into a real Baileys/platform reaction:
+  `sock.sendMessage(jid, { react: { text: emoji, key: { remoteJid, id, fromMe: false } } })`.
+
+Therefore the build scope reduces to **capability #1 only — the host-side automatic StatusTracker.**
+The following spec items are **CANCELLED** (already exist, do not build):
+
+- ❌ New optional `sendReaction` method on `ChannelAdapter` — the existing `deliver()`
+  `operation: 'reaction'` path is reused instead.
+- ❌ New `react_to_message` MCP tool — `add_reaction` already covers it.
+- ❌ New `react` delivery action handler — reaction delivery is already wired.
+- ❌ New `container/skills/reactions/SKILL.md` for on-demand use — optional, nice-to-have only.
+
+**How the StatusTracker sends reactions (revised):** the host already holds channel-adapter
+references in the delivery layer. The injected `sendReaction(platformId, messageRef, emoji)`
+callback calls `adapter.deliver(platformId, null, { kind: 'system', content: { operation: 'reaction',
+messageId: messageRef, emoji } })` — the same path `add_reaction` outputs land on. No adapter
+interface change.
+
+**Open risk to verify during build:** the existing reaction key omits `participant`
+(`{ remoteJid, id, fromMe: false }`). Confirm this reacts correctly to *other users'* messages in
+**group** chats (status emojis are enabled in groups). If WhatsApp needs `participant` for group
+targeting, add a small key-resolution fix in the adapter — out of scope to design now, flagged here.
+
+Sections below are kept for context but read them through this revision: only the StatusTracker
+module and its three lifecycle wiring points are in scope.
+
 ## Decisions (locked)
 
 | Decision | Choice |

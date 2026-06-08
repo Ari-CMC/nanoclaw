@@ -475,12 +475,28 @@ async function deliverToAgent(
     // triggering messages — accumulated (trigger=0) messages get no entry so
     // they never stick on 👀. Tracking id is the namespaced messages_in id;
     // the react target carries the RAW platform message id.
+    // For group messages, reacting to another participant's message needs the
+    // original sender's jid in the key. DMs must omit it. Parse defensively —
+    // a failure here must never break routing/wake.
+    let reactionParticipant: string | undefined;
+    if (event.message.isGroup) {
+      try {
+        const parsed =
+          typeof event.message.content === 'string'
+            ? JSON.parse(event.message.content)
+            : (event.message.content as Record<string, unknown>);
+        const s = parsed?.sender;
+        if (typeof s === 'string' && s.length > 0) reactionParticipant = s;
+      } catch {
+        reactionParticipant = undefined;
+      }
+    }
     getStatusTracker()?.markArrived(messageIdForAgent(event.message.id, agent.agent_group_id), {
       channelType: deliveryAddr.channelType,
       platformId: deliveryAddr.platformId,
       rawMessageId: event.message.id ?? '',
       fromMe: false,
-      participant: undefined,
+      participant: reactionParticipant,
     });
     // Typing indicator + wake are only for the engaged branch; accumulated
     // messages sit silently until a real trigger fires.

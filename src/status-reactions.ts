@@ -70,7 +70,8 @@ function isValidPersistedEntry(e: unknown): e is PersistedEntry {
     typeof o.trackingId === 'string' &&
     typeof o.rank === 'number' &&
     (o.terminal === null || o.terminal === 'done' || o.terminal === 'failed') &&
-    !!t && typeof t === 'object' &&
+    !!t &&
+    typeof t === 'object' &&
     typeof t.platformId === 'string' &&
     typeof t.rawMessageId === 'string' &&
     typeof t.channelType === 'string'

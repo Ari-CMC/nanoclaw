@@ -249,9 +249,10 @@ async function drainSession(session: Session): Promise<void> {
 function driveStatusReactions(outDb: Database.Database): void {
   const tracker = getStatusTracker();
   if (!tracker) return;
-  const rows = outDb
-    .prepare('SELECT message_id, status FROM processing_ack')
-    .all() as Array<{ message_id: string; status: string }>;
+  const rows = outDb.prepare('SELECT message_id, status FROM processing_ack').all() as Array<{
+    message_id: string;
+    status: string;
+  }>;
   for (const r of rows) {
     if (r.status === 'processing') tracker.markWorking(r.message_id);
     else if (r.status === 'completed') tracker.markDone(r.message_id);
@@ -381,12 +382,28 @@ async function deliverMessage(
       ? readOutboxFiles(session.agent_group_id, session.id, msg.id, content.files as string[])
       : undefined;
 
+  // De-namespace reaction targets from the on-demand add_reaction tool.
+  // add_reaction resolves a message by seq to messages_in.id, which the router
+  // namespaced as `<rawPlatformId>:<agentGroupId>`. The platform reaction API
+  // needs the raw id so the adapter's inbound key cache resolves. Strip the
+  // exact agent-group suffix (channel-agnostic — safe for colon-bearing ids
+  // like Telegram's). Status-tracker reactions bypass this path and already
+  // carry the raw id, so they are unaffected.
+  let outboundContent = msg.content;
+  if (content.operation === 'reaction' && typeof content.messageId === 'string') {
+    const suffix = `:${session.agent_group_id}`;
+    if (content.messageId.endsWith(suffix)) {
+      content.messageId = content.messageId.slice(0, -suffix.length);
+      outboundContent = JSON.stringify(content);
+    }
+  }
+
   const platformMsgId = await deliveryAdapter.deliver(
     msg.channel_type,
     msg.platform_id,
     msg.thread_id,
     msg.kind,
-    msg.content,
+    outboundContent,
     files,
     session.agent_group_id,
   );

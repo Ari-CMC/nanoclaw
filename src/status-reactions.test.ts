@@ -76,9 +76,7 @@ describe('StatusTracker', () => {
       expect(tracker.markArrived(`m${i}:ag`, target({ rawMessageId: `W${i}` }))).toBe(true);
     }
     expect(tracker.markArrived('m20:ag', target({ rawMessageId: 'W20' }))).toBe(false);
-    expect(
-      tracker.markArrived('o0:ag', target({ platformId: 'other@s.whatsapp.net', rawMessageId: 'O0' })),
-    ).toBe(true);
+    expect(tracker.markArrived('o0:ag', target({ platformId: 'other@s.whatsapp.net', rawMessageId: 'O0' }))).toBe(true);
     await tracker.flush();
   });
 
@@ -99,5 +97,34 @@ describe('StatusTracker', () => {
     await t2.recover();
     expect(sent2.map((s) => s.emoji)).toEqual(['❌']);
     expect(sent2[0].target.rawMessageId).toBe('WAMSG1');
+  });
+
+  it('retries a failing send and succeeds without double-sending', async () => {
+    let calls = 0;
+    const t = new StatusTracker({
+      persistDir: dir,
+      minTransitionDelayMs: 0,
+      reactionBaseDelayMs: 0,
+      sendReaction: async () => {
+        calls++;
+        if (calls === 1) throw new Error('transient');
+      },
+    });
+    t.markArrived('m1:ag', target());
+    await t.flush();
+    expect(calls).toBe(2); // first throws, second succeeds, no third
+  });
+
+  it('swallows a send that fails all retries (flush resolves, no throw)', async () => {
+    const t = new StatusTracker({
+      persistDir: dir,
+      minTransitionDelayMs: 0,
+      reactionBaseDelayMs: 0,
+      sendReaction: async () => {
+        throw new Error('always fails');
+      },
+    });
+    t.markArrived('m1:ag', target());
+    await expect(t.flush()).resolves.toBeUndefined();
   });
 });

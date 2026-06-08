@@ -27,6 +27,7 @@ const RANK_ARRIVED = 0;
 const RANK_WORKING = 1;
 const RANK_TERMINAL = 2;
 
+// How long a terminal entry lingers in `tracked` before being forgotten — long enough for the platform to ACK the final reaction send.
 const CLEANUP_DELAY_MS = 5000;
 const REACTION_MAX_RETRIES = 3;
 const MAX_TRACKED_PER_PLATFORM = 20;
@@ -61,8 +62,24 @@ interface Tracked extends PersistedEntry {
   sendChain: Promise<void>;
 }
 
+function isValidPersistedEntry(e: unknown): e is PersistedEntry {
+  if (!e || typeof e !== 'object') return false;
+  const o = e as Record<string, unknown>;
+  const t = o.target as Record<string, unknown> | undefined;
+  return (
+    typeof o.trackingId === 'string' &&
+    typeof o.rank === 'number' &&
+    (o.terminal === null || o.terminal === 'done' || o.terminal === 'failed') &&
+    !!t && typeof t === 'object' &&
+    typeof t.platformId === 'string' &&
+    typeof t.rawMessageId === 'string' &&
+    typeof t.channelType === 'string'
+  );
+}
+
 export class StatusTracker {
   private tracked = new Map<string, Tracked>();
+  private cleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private deps: StatusTrackerDeps;
   private persistPath: string;
   private minTransitionDelayMs: number;
@@ -101,6 +118,7 @@ export class StatusTracker {
       sendChain: Promise.resolve(),
     };
     this.tracked.set(trackingId, entry);
+    // enqueue mutates entry.sendChain in place; the entry stored in `tracked` is the same reference, so do not copy entries before enqueueing.
     this.enqueue(entry, ARRIVED_EMOJI);
     this.persist();
     return true;
@@ -118,12 +136,12 @@ export class StatusTracker {
     return this.terminate(trackingId, 'failed', FAILED_EMOJI);
   }
 
+  // No persist() here: recover() only cares whether an entry is terminal, so the intermediate WORKING rank never needs to survive a restart. Skipping it avoids a disk write on every delivery-poll tick.
   private advance(trackingId: string, newRank: number, emoji: string): boolean {
     const e = this.tracked.get(trackingId);
     if (!e || e.terminal !== null || newRank <= e.rank) return false;
     e.rank = newRank;
     this.enqueue(e, emoji);
-    this.persist();
     return true;
   }
 
@@ -165,19 +183,24 @@ export class StatusTracker {
   }
 
   private scheduleCleanup(trackingId: string): void {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      this.cleanupTimers.delete(trackingId);
       this.tracked.delete(trackingId);
       this.persist();
     }, CLEANUP_DELAY_MS);
+    this.cleanupTimers.set(trackingId, timer);
   }
 
   /** Wait for all queued reaction sends to settle. */
   async flush(): Promise<void> {
+    // sendChain never rejects (errors are caught inside enqueue); allSettled is defensive.
     await Promise.allSettled(Array.from(this.tracked.values()).map((e) => e.sendChain));
   }
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    for (const t of this.cleanupTimers.values()) clearTimeout(t);
+    this.cleanupTimers.clear();
     await this.flush();
   }
 
@@ -187,7 +210,14 @@ export class StatusTracker {
     try {
       if (fs.existsSync(this.persistPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.persistPath, 'utf-8'));
-        if (Array.isArray(parsed)) entries = parsed;
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter(isValidPersistedEntry);
+          const dropped = parsed.length - valid.length;
+          if (dropped > 0) {
+            log.warn('Dropped malformed status-reactions entries on recovery', { dropped });
+          }
+          entries = valid;
+        }
       }
     } catch (err) {
       log.warn('Failed to read status-reactions persistence', { err });

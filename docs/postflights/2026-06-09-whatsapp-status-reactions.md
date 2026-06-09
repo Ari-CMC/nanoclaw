@@ -35,3 +35,7 @@ Session focus: Designed, built (brainstorm → spec → plan → subagent-driven
 - **Router message-id namespacing (`<rawId>:<agentGroupId>`) and its consequence for reaction targeting / `processing_ack` keys** — NEW; not covered by any prior. Includes the `add_reaction` de-namespace requirement.
 - **Live host unit is `nanoclaw-v2-9de89ba0.service` (runs `dist/`, no hot-reload); `nanoclaw.service` is masked** — NEW workflow learning; not in any prior (also saved to auto-memory `reference_service_unit`).
 - Already-covered (not new): un-mergeable `skill/reactions` kitchen-sink branch (`2026-06-01-aifs`); Baileys `silent`/low log level hiding server NACKs and the general LID/PN mismatch class (`2026-05-28-v1-to-v2-migration`); LID handling in mentions/`translateJid` (`2026-05-28-kop-mention-in-groups`).
+
+## Promoted to CLAUDE.md
+- 2026-06-09: Message-id namespacing (`messages_in.id` / `processing_ack.message_id` = `<raw>:<agent_group_id>`; strip the suffix to target the platform message) → `Routing — the silent accumulate trap`
+- Not promoted (intentionally): reaction cached-key gotcha & `add_reaction`-exists (channel-specific — belong in code/postflight, not trunk CLAUDE.md); service unit name (install-specific — in auto-memory only).

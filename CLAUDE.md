@@ -46,6 +46,8 @@ Channel-registration approval creates wirings with `engage_mode='mention'` + `ig
 
 Symptom: "the agent doesn't respond to me in this group." The host has the message, the container would see it on the next wake, and `dropped-messages` / `nanoclaw.error.log` are clean. Diagnostic: `logs/nanoclaw.log` shows `Message routed ... wake=false` (`src/router.ts:461`). Fix: `ncl wirings update --id <id>` to broaden the engage rule, or send a triggering message so the accumulated rows wake the container.
 
+**Message-id namespacing.** The router writes `messages_in.id = <raw platform message id>:<agent_group_id>` via `messageIdForAgent` (`src/router.ts`), so `processing_ack.message_id` carries the *namespaced* id too. Anything that targets the *platform* message — reactions, edits — needs the *raw* id; strip the `:<agent_group_id>` suffix (channel-agnostic; don't split on the first `:`, since ids like Telegram's contain colons).
+
 ## Two-DB Session Split
 
 Each session has **two** SQLite files under `data/v2-sessions/<session_id>/`:

@@ -73,6 +73,26 @@ RUN ARCH=$(dpkg --print-architecture) && \
 
 ENV MNEMON_DATA_DIR=/home/node/.claude/mnemon
 
+# ---- gws (Google Workspace CLI) ----------------------------------------------
+# x86_64 linux musl static build. SHA256 is pinned so a tampered release fails
+# the build. Update GWS_VERSION and GWS_SHA256 together when upgrading.
+RUN GWS_VERSION="v0.22.5" \
+    && GWS_TARBALL="google-workspace-cli-x86_64-unknown-linux-musl.tar.gz" \
+    && GWS_SHA256="4db473dde4b1ab872e4ff35d769b0d4af1f1a6441a605e79d5cf8ada9c87e920" \
+    && GWS_URL="https://github.com/googleworkspace/cli/releases/download/${GWS_VERSION}/${GWS_TARBALL}" \
+    && curl -fsSL "${GWS_URL}" -o /tmp/gws.tar.gz \
+    && echo "${GWS_SHA256}  /tmp/gws.tar.gz" | sha256sum -c \
+    && mkdir /tmp/gws-extract \
+    && tar -xz -C /tmp/gws-extract -f /tmp/gws.tar.gz \
+    && mv /tmp/gws-extract/gws /usr/local/bin/gws-bin \
+    && chmod +x /usr/local/bin/gws-bin \
+    && rm -rf /tmp/gws.tar.gz /tmp/gws-extract
+
+# gws wrapper: sets the file keyring backend, copies creds to a writable dir,
+# and self-gates so only the group with the credential mount can use gws.
+COPY skills/google-workspace/gws /usr/local/bin/gws
+RUN chmod +x /usr/local/bin/gws
+
 # ---- Bun runtime -------------------------------------------------------------
 # Install via the official script (handles multi-arch detection), then move
 # the binary to /usr/local/bin so the non-root `node` user can execute it.

@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+
+SOURCE_CONFIG="/home/node/.config/gws"
+CREDS_FILE="${SOURCE_CONFIG}/credentials.enc"
+
+# Main-only guard: config dir is only mounted for main containers
+if [[ ! -f "$CREDS_FILE" ]]; then
+  echo "gws: Google Workspace is only available in the main chat." >&2
+  exit 1
+fi
+
+# gws writes a token cache back to its config directory; since the host mount
+# is read-only, we copy the credential files to a writable session dir and
+# redirect HOME so gws finds and caches there without touching the host.
+# /tmp is not writable for the container user, so we use /home/node directly.
+WORK_DIR="/home/node/gws-session"
+rm -rf "${WORK_DIR}"
+mkdir -p "${WORK_DIR}/.config/gws"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+cp "${SOURCE_CONFIG}/credentials.enc" "${WORK_DIR}/.config/gws/"
+cp "${SOURCE_CONFIG}/.encryption_key" "${WORK_DIR}/.config/gws/"
+cp "${SOURCE_CONFIG}/client_secret.json" "${WORK_DIR}/.config/gws/"
+
+export HOME="${WORK_DIR}"
+# Headless mode: read encryption key from .encryption_key file, not OS keyring
+export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file
+
+exec gws-bin "$@"

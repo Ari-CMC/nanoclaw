@@ -17,6 +17,7 @@ import {
   CONTAINER_INSTALL_LABEL,
   DATA_DIR,
   GROUPS_DIR,
+  GWS_CREDENTIALS_PATH,
   ONECLI_API_KEY,
   ONECLI_URL,
   TIMEZONE,
@@ -338,6 +339,29 @@ function buildMounts(
   // Provider-contributed mounts (e.g. opencode-xdg)
   if (providerContribution.mounts) {
     mounts.push(...providerContribution.mounts);
+  }
+
+  // Google Workspace (gws) credentials — primary group only.
+  // The wrapper (container/skills/google-workspace/gws) self-gates on the
+  // presence of credentials.enc, so only the group that gets this mount can
+  // use gws; every other group's wrapper exits with a clear message. We mount
+  // the whole ~/.config/gws dir RO at gws's default config path so gws-bin
+  // finds credentials.enc + .encryption_key + client_secret.json. Gating to
+  // the primary assistant keeps the personal Google account out of other groups.
+  if (agentGroup.folder === 'whatsapp_main') {
+    const gwsConfigDir = path.dirname(GWS_CREDENTIALS_PATH);
+    if (fs.existsSync(GWS_CREDENTIALS_PATH)) {
+      mounts.push({
+        hostPath: gwsConfigDir,
+        containerPath: '/home/node/.config/gws',
+        readonly: true,
+      });
+    } else {
+      log.warn('GWS credentials file not found, skipping mount', {
+        gwsCredentialsPath: GWS_CREDENTIALS_PATH,
+        agentGroup: agentGroup.folder,
+      });
+    }
   }
 
   return mounts;

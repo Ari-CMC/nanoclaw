@@ -15,6 +15,7 @@ const envConfig = readEnvFile([
   'CLAUDE_CODE_OAUTH_TOKEN',
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
+  'GOOGLE_WORKSPACE_CREDENTIALS_PATH',
 ]);
 
 export const ASSISTANT_NAME = process.env.ASSISTANT_NAME || envConfig.ASSISTANT_NAME || 'Andy';
@@ -31,6 +32,13 @@ export const SENDER_ALLOWLIST_PATH = path.join(HOME_DIR, '.config', 'nanoclaw', 
 export const STORE_DIR = path.resolve(PROJECT_ROOT, 'store');
 export const GROUPS_DIR = path.resolve(PROJECT_ROOT, 'groups');
 export const DATA_DIR = path.resolve(PROJECT_ROOT, 'data');
+// Google Workspace (gws) OAuth credential file path on the host. Defaults to
+// ~/.config/gws/credentials.enc; the directory containing it is mounted RO into
+// the primary group's container. Override via GOOGLE_WORKSPACE_CREDENTIALS_PATH.
+export const GWS_CREDENTIALS_PATH =
+  process.env.GOOGLE_WORKSPACE_CREDENTIALS_PATH ||
+  envConfig.GOOGLE_WORKSPACE_CREDENTIALS_PATH ||
+  path.join(HOME_DIR, '.config', 'gws', 'credentials.enc');
 
 // Per-checkout image tag so two installs on the same host don't share
 // `nanoclaw-agent:latest` and clobber each other on rebuild.

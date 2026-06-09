@@ -165,13 +165,21 @@ Key files: `src/container-restart.ts`, `src/container-runner.ts` (`killContainer
 
 API keys, OAuth tokens, and auth credentials are managed by the OneCLI gateway. Secrets are injected into per-agent containers at request time — none are passed in env vars or through chat context. The container agent sees this via the `onecli-gateway` container skill (`container/skills/onecli-gateway/SKILL.md`), which teaches it how the proxy works, how to handle auth errors, and to never ask for raw credentials. Host-side wiring: `src/onecli-approvals.ts`, `ensureAgent()` in `container-runner.ts`. Run `onecli --help`.
 
+### Gotcha: self-hosted OneCLI — bind host, web-UI auth mode, encryption key
+
+This install runs OneCLI self-hosted via `~/.onecli/docker-compose.yml`. Three traps:
+
+- **Bind host is env-driven and silently resets to `127.0.0.1` on any `docker compose up`.** Ports use `${ONECLI_API_BIND_HOST:-${ONECLI_BIND_HOST:-127.0.0.1}}:10254` / `${ONECLI_GATEWAY_BIND_HOST:-…}:10255`. But the host (`ONECLI_URL`) and CLI (`~/.onecli/config.json` `api-host`) target `172.17.0.1:10254`, and agents reach the gateway at `172.17.0.1:10255` — so a rebind to `127.0.0.1` breaks **all** agent credential injection. The correct bind is pinned in `~/.onecli/.env` (`ONECLI_API_BIND_HOST=172.17.0.1`, `ONECLI_GATEWAY_BIND_HOST=172.17.0.1`); after any recreate verify with `docker port onecli`. The dashboard/web UI is at `http://172.17.0.1:10254` on this install, **not** `127.0.0.1`.
+- **Web-UI auth mode is set by `NEXTAUTH_SECRET`:** empty → `local` single-user mode (auto-admin `admin@localhost`, no login — the correct self-host state); setting it → team OAuth mode, which then needs `GOOGLE_CLIENT_ID` or the dashboard fails with `oauth-misconfigured`. Don't "fix" an empty `NEXTAUTH_SECRET` by setting one. In `local` mode you also can't connect OAuth apps (e.g. Google Calendar) via the dashboard — the connect API needs a NextAuth session local mode doesn't mint.
+- **`SECRET_ENCRYPTION_KEY` loads at runtime from the `app-data` volume**, so it does NOT show in `docker exec onecli env` (base/compose env only). Don't conclude it's missing; never regenerate it — it decrypts the vault.
+
 ### Gotcha: auto-created agents start in `selective` secret mode
 
 When the host first spawns a session for a new agent group, `container-runner.ts:385` calls `onecli.ensureAgent({ name, identifier })`. The OneCLI `POST /api/agents` endpoint creates the agent in **`selective`** secret mode — meaning **no secrets are assigned to it by default**, even if the secrets exist in the vault and have host patterns that would otherwise match.
 
 Symptom: container starts, the proxy + CA cert are wired correctly, but the agent gets `401 Unauthorized` (or similar) from APIs whose credentials *are* in the vault. The credential just isn't in this agent's allow-list.
 
-The SDK does not expose `setSecretMode` — the only fix is the CLI (or the web UI at `http://127.0.0.1:10254`).
+The SDK does not expose `setSecretMode` — the only fix is the CLI (or the web UI at `http://172.17.0.1:10254`).
 
 ```bash
 # Find the agent (identifier is the agent group id)
@@ -199,7 +207,7 @@ If you've just enabled `mode all`, no container restart is needed — the gatewa
 
 Approval-gating credentialed actions is a **two-sided** flow:
 
-- **Server-side** (OneCLI gateway): decides *when* to hold a request and emit a pending approval. As of `onecli@1.3.0`, the CLI does **not** expose this — `rules create --action` only accepts `block` or `rate_limit`, and `secrets create` has no approval flag. Approval policies must be configured via the OneCLI web UI at `http://127.0.0.1:10254`. If/when the CLI grows an `approve` action, this section needs updating.
+- **Server-side** (OneCLI gateway): decides *when* to hold a request and emit a pending approval. As of `onecli@1.3.0`, the CLI does **not** expose this — `rules create --action` only accepts `block` or `rate_limit`, and `secrets create` has no approval flag. Approval policies must be configured via the OneCLI web UI at `http://172.17.0.1:10254`. If/when the CLI grows an `approve` action, this section needs updating.
 - **Host-side** (nanoclaw): receives pending approvals and routes them to a human. `src/modules/approvals/onecli-approvals.ts` registers a callback via `onecli.configureManualApproval(cb)` (long-polls `GET /api/approvals/pending`). The callback uses `pickApprover` + `pickApprovalDelivery` from `src/modules/approvals/primitive.ts` to DM an approver. Approvers are resolved from the `user_roles` table — preference order: scoped admins for the agent group → global admins → owners. There is no env var like `NANOCLAW_ADMIN_USER_IDS`; roles are persisted in the central DB only.
 
 If approvals are configured server-side but the host callback isn't running (or throws), every credentialed call hangs until the gateway times out. Conversely, if the gateway has no rule asking for approval, the host callback never fires regardless of how it's wired.

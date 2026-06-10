@@ -98,3 +98,4 @@ Session focus: Diagnosed why messaging group `mg-1780007812176-ew9zr7` (the "Loo
 ## Promoted to CLAUDE.md
 
 - 2026-06-04: `engage_mode='mention'` + `ignored_message_policy='accumulate'` is the channel-registration default; non-matching inbounds land as `messages_in.trigger=0` (accumulated, not dropped); only `wake=false` in `Message routed` log distinguishes them → new `Routing — the silent accumulate trap` section.
+- 2026-06-09: `engage_mode='mention'` engages on every message in a DM; tag-only in a DM requires `pattern` + `@[Kk][Oo][Pp]` (re-learned here as the root cause of "inbound seems broken") → `Routing — the silent accumulate trap`.

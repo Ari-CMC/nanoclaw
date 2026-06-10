@@ -85,3 +85,6 @@ Session focus: Renamed Ari's WhatsApp assistant from "Botchikel" to "Kop", disco
 - **Agent rejects `[HOST INSTRUCTION]`-shaped inbound rows even with trusted `sender` field** — not covered. Operator-relay path: hand Ari the text, don't inject.
 - **AskUserQuestion responses don't satisfy the auto-mode classifier for cross-repo publish actions** — not covered. `2026-06-04-fix-plugin-root-hook.md` mentions the classifier blocking chained `git fetch + git push -u origin main`, but the AskUserQuestion-doesn't-count quirk on `gh issue create --repo <other>` is new.
 - **The systemd unit `nanoclaw-v2-9de89ba0.service` was active and usable on 2026-05-28** — supersedes nothing yet, but contrasts with the 2026-06-04 observation that `systemctl --user is-enabled nanoclaw` reports masked. Sometime between 2026-05-28 and 2026-06-04 the systemd state changed on this box. Worth noting if the masked state recurs and needs explaining.
+
+## Promoted to CLAUDE.md
+- 2026-06-09: `engage_mode='mention'` engages on every message in a non-DM 1-on-1 / DM (`is_group=0` collapse, `computeIsMention`); tag-only needs `pattern` + `@[Kk][Oo][Pp]` → `Routing — the silent accumulate trap`.

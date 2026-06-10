@@ -67,3 +67,6 @@ Specifically worth promoting if the pattern recurs:
 - **"`engage_pattern` is a fan-out filter, not a routing entry-condition"** — the layering distinction between `isMention` (entry gate) and `engage_pattern` (post-routing trigger) is not obvious from reading the schema. Candidate for `docs/architecture.md` or `CLAUDE.md` routing section.
 - **"WhatsApp does not show yourself in the @-picker → self-bootstrap a new group requires CLI wiring or a code change"** — a UX fact about the platform, but a real constraint on any single-operator install. Worth a note in setup docs.
 - **"Stale `pending_channel_approvals` rows silently dedupe new mentions from the same MG"** — operational gotcha; warrants either a `ncl approvals` surface or a nag mechanism.
+
+## Promoted to CLAUDE.md
+- 2026-06-09: DMs sidestep the `!isMention` router short-circuit because `computeIsMention` returns `true` unconditionally for non-group messages → `mention` responds to everything in a DM; tag-only needs `pattern` + `@[Kk][Oo][Pp]` → `Routing — the silent accumulate trap`.

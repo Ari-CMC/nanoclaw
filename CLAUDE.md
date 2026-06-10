@@ -42,11 +42,15 @@ Privilege is user-level (owner/admin), not agent-group-level. See [docs/isolatio
 
 ## Routing — the silent accumulate trap
 
-Channel-registration approval creates wirings with `engage_mode='mention'` + `ignored_message_policy='accumulate'` (`src/modules/permissions/index.ts:672, :790`). Inbound messages that don't match the engage rule land in `messages_in` with `trigger=0` — **they are not dropped**; they ride along as accumulated context on the next triggered wake, per `getPendingMessages` in `container/agent-runner/src/db/messages-in.ts:54-64`.
+Channel-registration approval creates tag-only wirings (`tagOnlyEngage` in `src/modules/permissions/index.ts` — native `mention` for groups, a `@<name>` pattern for DMs; see below) with `ignored_message_policy='accumulate'`. Inbound messages that don't match the engage rule land in `messages_in` with `trigger=0` — **they are not dropped**; they ride along as accumulated context on the next triggered wake, per `getPendingMessages` in `container/agent-runner/src/db/messages-in.ts:54-64`.
 
 Symptom: "the agent doesn't respond to me in this group." The host has the message, the container would see it on the next wake, and `dropped-messages` / `nanoclaw.error.log` are clean. Diagnostic: `logs/nanoclaw.log` shows `Message routed ... wake=false` (`src/router.ts:461`). Fix: `ncl wirings update --id <id>` to broaden the engage rule, or send a triggering message so the accumulated rows wake the container.
 
 **Message-id namespacing.** The router writes `messages_in.id = <raw platform message id>:<agent_group_id>` via `messageIdForAgent` (`src/router.ts`), so `processing_ack.message_id` carries the *namespaced* id too. Anything that targets the *platform* message — reactions, edits — needs the *raw* id; strip the `:<agent_group_id>` suffix (channel-agnostic; don't split on the first `:`, since ids like Telegram's contain colons).
+
+**`mention` ≠ tag-only in a DM.** A DM is unconditionally a platform-mention (`computeIsMention`, `src/channels/whatsapp.ts`), so `engage_mode='mention'` fires on *every* DM message — tag-only only works in groups. For tag-only in a DM use `pattern` + `@[Kk][Oo][Pp]` (char-class because `evaluateEngage` omits the `i` flag). New registrations set this automatically (`tagOnlyEngage`); pre-existing wirings need `ncl wirings update`.
+
+**Replies target a *named destination*, not the inbound chat.** The container sends to the `<message to="NAME">` destination (`destinations` table → `dest.platform_id`), projected from `agent_destinations` by `writeDestinations` — which does *not* auto-add the session's own chat. So a chat can be wired yet have no reply destination: text mis-routes and fails `item-not-found`, while status reactions (👀🔄✅) still land (they target the raw message, bypassing the map). **Signature: agent reacts but never texts in one chat.** Fix: `ncl destinations add --agent-group-id <ag> --local-name <name> --target-type channel --target-id <mg-id>`.
 
 ## Two-DB Session Split
 

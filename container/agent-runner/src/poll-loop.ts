@@ -348,6 +348,16 @@ async function processQuery(
         const newMessages = pending.filter((m) => m.kind !== 'system');
         if (newMessages.length === 0) return;
 
+        // Accumulate gate (mirrors the outer loop at the top of pollLoop): if
+        // every new message is trigger=0 (context-only, stored under
+        // ignored_message_policy='accumulate'), do NOT push them into the
+        // active query. Otherwise a warm container responds to messages the
+        // engage rule says to ignore — e.g. a tag-only DM where the agent is
+        // mid-task on a `@kop` request keeps answering every untagged
+        // follow-up. Return BEFORE markProcessing so the rows stay `pending`
+        // and ride along the next time a trigger=1 message lands.
+        if (!newMessages.some((m) => m.trigger === 1)) return;
+
         const newIds = newMessages.map((m) => m.id);
         markProcessing(newIds);
 

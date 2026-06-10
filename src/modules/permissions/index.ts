@@ -89,6 +89,41 @@ const ENGAGE_QUESTION_PREFIX = 'engage:';
 const ENGAGE_MENTION_VALUE = 'engage:mention';
 const ENGAGE_ALWAYS_VALUE = 'engage:always';
 
+/**
+ * Build a case-insensitive `@<name>` engage pattern, e.g. "Kop" → "@[Kk][Oo][Pp]".
+ * Letters become character classes (evaluateEngage compiles the pattern without
+ * the `i` flag, so case-insensitivity must be baked into the regex itself);
+ * non-letters are regex-escaped. Matches the convention already used by the
+ * owner's hand-set tag-only wirings.
+ */
+function buildNameMentionPattern(name: string): string {
+  const body = name
+    .split('')
+    .map((ch) =>
+      /[a-zA-Z]/.test(ch) ? `[${ch.toUpperCase()}${ch.toLowerCase()}]` : ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    )
+    .join('');
+  return `@${body}`;
+}
+
+/**
+ * Engage config for "only fire when explicitly addressed by name".
+ *
+ * Groups use native `mention` (a platform @-tag or the typed assistant name).
+ * DMs cannot: a DM is unconditionally a platform-mention (see
+ * `computeIsMention` in src/channels/whatsapp.ts), so `mention` would wake on
+ * every message — defeating "tag only". For DMs we instead match a literal
+ * `@<assistantName>` via a pattern, which is what makes tag-only actually
+ * tag-only in a 1:1 chat. Falls back to `mention` if the name is unavailable.
+ */
+function tagOnlyEngage(
+  isGroup: boolean,
+  agentName: string | undefined,
+): { engage_mode: MessagingGroupAgent['engage_mode']; engage_pattern: string | null } {
+  if (isGroup || !agentName) return { engage_mode: 'mention', engage_pattern: null };
+  return { engage_mode: 'pattern', engage_pattern: buildNameMentionPattern(agentName) };
+}
+
 async function deliverEngageModeCard(
   approverUserId: string,
   entry: Omit<PendingEngageMode, 'ttlTimer'>,
@@ -240,19 +275,39 @@ async function handleEngageModeResponse(payload: ResponsePayload): Promise<boole
     return true;
   }
 
-  // ENGAGE_MENTION_VALUE (default / explicit pick) — no DB write, just confirm.
-  log.info('engage-mode card: kept mention-only', {
+  // ENGAGE_MENTION_VALUE (default / explicit pick) — ensure the wiring is
+  // genuinely tag-only. In a DM that requires a `@<name>` pattern, since
+  // `mention` mode responds to every message in a DM; in a group native
+  // `mention` already means tag-only.
+  const isGroup = pending.threadId !== null;
+  const agentGroup = getAgentGroup(pending.agentGroupId);
+  const tagOnly = tagOnlyEngage(isGroup, agentGroup?.name);
+  try {
+    updateMessagingGroupAgent(pending.mgaId, {
+      engage_mode: tagOnly.engage_mode,
+      engage_pattern: tagOnly.engage_pattern,
+    });
+  } catch (err) {
+    log.error('engage-mode mention-only update failed', { mgaId: pending.mgaId, err });
+  }
+  log.info('engage-mode card: set tag-only', {
     mgaId: pending.mgaId,
     approverId: clickerId,
+    engageMode: tagOnly.engage_mode,
+    engagePattern: tagOnly.engage_pattern,
   });
   if (adapter) {
+    const how =
+      tagOnly.engage_mode === 'pattern'
+        ? `type @${agentGroup?.name ?? 'me'} to wake me up`
+        : '@-mention me to wake me up';
     adapter
       .deliver(
         pending.dmChannelType,
         pending.dmPlatformId,
         null,
         'chat-sdk',
-        JSON.stringify({ text: `✅ Set to mention-only — @-mention me to wake me up.` }),
+        JSON.stringify({ text: `✅ Set to tag-only — ${how}.` }),
       )
       .catch(() => {});
   }
@@ -665,12 +720,14 @@ async function handleChannelApprovalResponse(payload: ResponsePayload): Promise<
   }
 
   const isGroup = event.threadId !== null;
-  // Default to 'mention' for both groups and DMs so the bot only fires when
-  // explicitly addressed with the trigger word (`@<AssistantName>`).
-  // The owner can flip individual wirings to 'pattern' + '.' for personal DMs
-  // where every message should wake the agent (e.g. WhatsApp Self).
-  const engageMode: MessagingGroupAgent['engage_mode'] = 'mention';
-  const engagePattern = null;
+  // Default to tag-only so the bot only fires when explicitly addressed by
+  // name. Groups use native `mention`; DMs need a `@<AssistantName>` pattern
+  // because a DM is unconditionally a platform-mention (so plain `mention`
+  // would respond to every message). The owner can flip individual wirings to
+  // 'pattern' + '.' for personal DMs that should wake on every message (e.g.
+  // WhatsApp Self), or via the "Every message" trigger-mode card below.
+  const targetAgent = getAgentGroup(targetAgentGroupId);
+  const { engage_mode: engageMode, engage_pattern: engagePattern } = tagOnlyEngage(isGroup, targetAgent?.name);
 
   const mgaId = `mga-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   createMessagingGroupAgent({
@@ -783,12 +840,9 @@ setMessageInterceptor(async (event: InboundEvent): Promise<boolean> => {
   }
 
   const isGroup = originalEvent.threadId !== null;
-  // Default to 'mention' for both groups and DMs so the bot only fires when
-  // explicitly addressed with the trigger word (`@<AssistantName>`).
-  // The owner can flip individual wirings to 'pattern' + '.' for personal DMs
-  // where every message should wake the agent (e.g. WhatsApp Self).
-  const engageMode: MessagingGroupAgent['engage_mode'] = 'mention';
-  const engagePattern = null;
+  // Tag-only default (see the connect path above for rationale). Groups use
+  // native `mention`; DMs need a `@<AssistantName>` pattern.
+  const { engage_mode: engageMode, engage_pattern: engagePattern } = tagOnlyEngage(isGroup, ag.name);
 
   const mgaId = `mga-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   createMessagingGroupAgent({

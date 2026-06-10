@@ -248,7 +248,7 @@ describe('unknown-channel registration flow', () => {
     expect(wakeContainer).toHaveBeenCalled();
   });
 
-  it('approve on a DM wires with engage_mode=mention defaults', async () => {
+  it('approve on a DM wires tag-only as a @<name> pattern (mention would respond to all in a DM)', async () => {
     const { routeInbound } = await import('../../router.js');
     const { getResponseHandlers } = await import('../../response-registry.js');
 
@@ -275,8 +275,10 @@ describe('unknown-channel registration flow', () => {
     const mga = getDb()
       .prepare('SELECT engage_mode, engage_pattern FROM messaging_group_agents WHERE messaging_group_id = ?')
       .get(pending.messaging_group_id) as { engage_mode: string; engage_pattern: string };
-    expect(mga.engage_mode).toBe('mention'); // local default: require @<name> for new DMs too
-    expect(mga.engage_pattern).toBeNull();
+    // DMs are unconditionally platform-mentions, so `mention` would fire on
+    // every message — tag-only must be a literal `@<name>` pattern instead.
+    expect(mga.engage_mode).toBe('pattern');
+    expect(mga.engage_pattern).toBe('@[Aa][Nn][Dd][Yy]'); // ag-1 is "Andy"
   });
 
   it('deny → sets denied_at; future mentions drop silently without a second card', async () => {
@@ -616,7 +618,7 @@ describe('engage-mode follow-up card', () => {
     expect(wakeContainer).toHaveBeenCalled();
   });
 
-  it('engage:mention response leaves wiring unchanged and confirms', async () => {
+  it('engage:mention response keeps a group on mention and confirms tag-only', async () => {
     const { routeInbound } = await import('../../router.js');
     const { getResponseHandlers } = await import('../../response-registry.js');
     const { getDb } = await import('../../db/connection.js');
@@ -657,7 +659,7 @@ describe('engage-mode follow-up card', () => {
       if (kind !== 'chat-sdk') return false;
       try {
         const payload = JSON.parse(content as string);
-        return typeof payload.text === 'string' && payload.text.includes('mention-only');
+        return typeof payload.text === 'string' && payload.text.includes('tag-only');
       } catch {
         return false;
       }

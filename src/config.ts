@@ -9,6 +9,7 @@ import { isValidTimezone } from './timezone.js';
 const envConfig = readEnvFile([
   'ASSISTANT_NAME',
   'ASSISTANT_HAS_OWN_NUMBER',
+  'OPERATOR_NAME',
   'ONECLI_URL',
   'ONECLI_API_KEY',
   'TZ',
@@ -21,6 +22,10 @@ const envConfig = readEnvFile([
 export const ASSISTANT_NAME = process.env.ASSISTANT_NAME || envConfig.ASSISTANT_NAME || 'Andy';
 export const ASSISTANT_HAS_OWN_NUMBER =
   (process.env.ASSISTANT_HAS_OWN_NUMBER || envConfig.ASSISTANT_HAS_OWN_NUMBER) === 'true';
+// Display name for the operator (the human who owns the WhatsApp account the
+// assistant runs on, in shared-number mode). Used to attribute the operator's
+// own (fromMe) messages so the agent can tell them apart from the chat partner.
+export const OPERATOR_NAME = process.env.OPERATOR_NAME || envConfig.OPERATOR_NAME || 'Operator';
 
 // Absolute paths needed for container mounts
 const PROJECT_ROOT = process.cwd();

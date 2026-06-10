@@ -40,7 +40,7 @@ import {
 import type { GroupMetadata, WAMessageKey, WAMessage, WASocket } from '@whiskeysockets/baileys';
 
 import { isSafeAttachmentName } from '../attachment-safety.js';
-import { ASSISTANT_HAS_OWN_NUMBER, ASSISTANT_NAME, DATA_DIR } from '../config.js';
+import { ASSISTANT_HAS_OWN_NUMBER, ASSISTANT_NAME, DATA_DIR, OPERATOR_NAME } from '../config.js';
 import { getContainerConfig } from '../db/container-configs.js';
 import { getAgentGroup } from '../db/agent-groups.js';
 import { readEnvFile } from '../env.js';
@@ -779,10 +779,8 @@ registerChannelAdapter('whatsapp', {
 
             // Resolve sender: in groups, participant may be LID — use participantAlt
             const rawSender = msg.key.participant || msg.key.remoteJid || '';
-            const sender = rawSender.endsWith('@lid')
-              ? await translateJid(rawSender, msg.key.participantAlt)
-              : rawSender;
-            const senderName = msg.pushName || sender.split('@')[0];
+            let sender = rawSender.endsWith('@lid') ? await translateJid(rawSender, msg.key.participantAlt) : rawSender;
+            let senderName = msg.pushName || sender.split('@')[0];
             const fromMe = msg.key.fromMe || false;
             const isBotMessage = ASSISTANT_HAS_OWN_NUMBER ? false : content.startsWith(`${ASSISTANT_NAME}:`);
             // Filter bot's own messages to prevent echo loops. WhatsApp's
@@ -798,6 +796,18 @@ registerChannelAdapter('whatsapp', {
               if (sentMessageCache.has(msg.key.id || '')) continue;
               if (ASSISTANT_HAS_OWN_NUMBER) continue;
               if (isBotMessage) continue;
+            }
+
+            // Shared-number mode: a genuine operator-typed message reaches here
+            // with fromMe=true. In a DM there's no key.participant, so `sender`
+            // above defaulted to remoteJid — the chat *partner* — mis-attributing
+            // the operator's own line to the other person. Re-attribute it to
+            // the operator (this account) so the agent can tell them apart.
+            // Groups already carry the real author in key.participant, so leave
+            // those untouched.
+            if (fromMe && !isGroup && !ASSISTANT_HAS_OWN_NUMBER && botPhoneJid) {
+              sender = botPhoneJid;
+              senderName = OPERATOR_NAME;
             }
 
             // Check if this reply answers a pending question via slash command

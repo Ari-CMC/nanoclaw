@@ -177,63 +177,81 @@ async function drainSession(session: Session): Promise<void> {
   }
 
   try {
-    // Status reactions must advance even when there is no outbound message yet
-    // (🔄 working happens before any reply). Drive them before the early-return.
+    // Non-terminal reactions (👀 arrived / 🔄 working) must advance even when
+    // there is no outbound message yet, and must land *before* the reply.
+    // Drive them here, ahead of delivery. The terminal reactions (✅/❌) are
+    // deliberately held until after delivery (see below).
     try {
-      driveStatusReactions(outDb);
+      driveStatusReactions(outDb, { working: true, terminal: false });
     } catch (err) {
       log.debug('driveStatusReactions skipped (processing_ack may not exist yet)', { err });
     }
 
     // Read all due messages from outbound.db (read-only)
     const allDue = getDueOutboundMessages(outDb);
-    if (allDue.length === 0) return;
 
     // Filter out already-delivered messages using inbound.db's delivered table
     const delivered = getDeliveredIds(inDb);
     const undelivered = allDue.filter((m) => !delivered.has(m.id));
-    if (undelivered.length === 0) return;
 
-    // Ensure platform_message_id column exists (migration for existing sessions)
-    migrateDeliveredTable(inDb);
+    if (undelivered.length > 0) {
+      // Ensure platform_message_id column exists (migration for existing sessions)
+      migrateDeliveredTable(inDb);
 
-    for (const msg of undelivered) {
-      try {
-        const platformMsgId = await deliverMessage(msg, session, inDb);
-        markDelivered(inDb, msg.id, platformMsgId ?? null);
-        deliveryAttempts.delete(msg.id);
-
-        // Pause the typing indicator after a real user-facing message
-        // lands on the user's screen, so the client has time to visually
-        // clear the indicator before the next heartbeat tick brings it
-        // back. Skip the pause for internal traffic (system actions,
-        // agent-to-agent routing) — the user doesn't see those and
-        // shouldn't get a gap in their typing indicator for them.
-        if (msg.kind !== 'system' && msg.channel_type !== 'agent') {
-          pauseTypingRefreshAfterDelivery(session.id);
-        }
-      } catch (err) {
-        const attempts = (deliveryAttempts.get(msg.id) ?? 0) + 1;
-        deliveryAttempts.set(msg.id, attempts);
-        if (attempts >= MAX_DELIVERY_ATTEMPTS) {
-          log.error('Message delivery failed permanently, giving up', {
-            messageId: msg.id,
-            sessionId: session.id,
-            attempts,
-            err,
-          });
-          markDeliveryFailed(inDb, msg.id);
+      for (const msg of undelivered) {
+        try {
+          const platformMsgId = await deliverMessage(msg, session, inDb);
+          markDelivered(inDb, msg.id, platformMsgId ?? null);
           deliveryAttempts.delete(msg.id);
-        } else {
-          log.warn('Message delivery failed, will retry', {
-            messageId: msg.id,
-            sessionId: session.id,
-            attempt: attempts,
-            maxAttempts: MAX_DELIVERY_ATTEMPTS,
-            err,
-          });
+
+          // Pause the typing indicator after a real user-facing message
+          // lands on the user's screen, so the client has time to visually
+          // clear the indicator before the next heartbeat tick brings it
+          // back. Skip the pause for internal traffic (system actions,
+          // agent-to-agent routing) — the user doesn't see those and
+          // shouldn't get a gap in their typing indicator for them.
+          if (msg.kind !== 'system' && msg.channel_type !== 'agent') {
+            pauseTypingRefreshAfterDelivery(session.id);
+          }
+        } catch (err) {
+          const attempts = (deliveryAttempts.get(msg.id) ?? 0) + 1;
+          deliveryAttempts.set(msg.id, attempts);
+          if (attempts >= MAX_DELIVERY_ATTEMPTS) {
+            log.error('Message delivery failed permanently, giving up', {
+              messageId: msg.id,
+              sessionId: session.id,
+              attempts,
+              err,
+            });
+            markDeliveryFailed(inDb, msg.id);
+            deliveryAttempts.delete(msg.id);
+          } else {
+            log.warn('Message delivery failed, will retry', {
+              messageId: msg.id,
+              sessionId: session.id,
+              attempt: attempts,
+              maxAttempts: MAX_DELIVERY_ATTEMPTS,
+              err,
+            });
+          }
         }
       }
+    }
+
+    // Terminal reactions (✅/❌) fire only AFTER the reply that answers them
+    // has been delivered, so the answer bubble always precedes the done
+    // marker. A tracking id stays blocked while any user-facing reply that
+    // answers it is still undelivered (delivery failed / will retry) — its
+    // terminal reaction then waits for a later poll tick. Turns with no
+    // user-facing reply block nothing, so ✅/❌ fires immediately.
+    try {
+      driveStatusReactions(outDb, {
+        working: false,
+        terminal: true,
+        blockedTrackingIds: pendingReplyTrackingIds(inDb, outDb),
+      });
+    } catch (err) {
+      log.debug('driveStatusReactions (terminal) skipped', { err });
     }
   } finally {
     outDb.close();
@@ -241,23 +259,63 @@ async function drainSession(session: Session): Promise<void> {
   }
 }
 
+interface DriveStatusOptions {
+  /** Fire the 🔄 working transition. */
+  working?: boolean;
+  /** Fire the ✅/❌ terminal transitions. */
+  terminal?: boolean;
+  /** Tracking ids whose terminal reaction must wait (reply not yet delivered). */
+  blockedTrackingIds?: Set<string>;
+}
+
 /**
  * Drive automatic status reactions from processing_ack. Forward-only + idempotent:
  * the tracker dedupes, so re-reading the same rows every poll tick is safe.
  * Reads outbound.db (container-owned, opened read-only by the caller).
+ *
+ * The working (🔄) and terminal (✅/❌) transitions are driven in separate
+ * calls around delivery: working before the reply, terminal after — so the
+ * answer bubble always lands before the done marker. `blockedTrackingIds`
+ * holds back a terminal reaction while its reply is still undelivered.
  */
-function driveStatusReactions(outDb: Database.Database): void {
+function driveStatusReactions(
+  outDb: Database.Database,
+  opts: DriveStatusOptions = { working: true, terminal: true },
+): void {
   const tracker = getStatusTracker();
   if (!tracker) return;
+  const { working = false, terminal = false, blockedTrackingIds } = opts;
   const rows = outDb.prepare('SELECT message_id, status FROM processing_ack').all() as Array<{
     message_id: string;
     status: string;
   }>;
   for (const r of rows) {
-    if (r.status === 'processing') tracker.markWorking(r.message_id);
-    else if (r.status === 'completed') tracker.markDone(r.message_id);
-    else if (r.status === 'failed') tracker.markFailed(r.message_id);
+    if (r.status === 'processing') {
+      if (working) tracker.markWorking(r.message_id);
+    } else if (r.status === 'completed') {
+      if (terminal && !blockedTrackingIds?.has(r.message_id)) tracker.markDone(r.message_id);
+    } else if (r.status === 'failed') {
+      if (terminal && !blockedTrackingIds?.has(r.message_id)) tracker.markFailed(r.message_id);
+    }
   }
+}
+
+/**
+ * Tracking ids that still have an undelivered user-facing reply, so their
+ * terminal reaction must wait. A reply's `in_reply_to` is the namespaced
+ * inbound message id, which is exactly the status tracker's tracking id.
+ * System actions and agent-to-agent traffic aren't user-visible and never
+ * gate a terminal reaction.
+ */
+function pendingReplyTrackingIds(inDb: Database.Database, outDb: Database.Database): Set<string> {
+  const delivered = getDeliveredIds(inDb);
+  const blocked = new Set<string>();
+  for (const m of getDueOutboundMessages(outDb)) {
+    if (delivered.has(m.id)) continue;
+    if (m.kind === 'system' || m.channel_type === 'agent') continue;
+    if (m.in_reply_to) blocked.add(m.in_reply_to);
+  }
+  return blocked;
 }
 
 async function deliverMessage(

@@ -274,6 +274,119 @@ describe('deliverSessionMessages — permission check', () => {
   });
 });
 
+describe('deliverSessionMessages — terminal reaction ordering', () => {
+  it('delivers the reply before firing the terminal ✅ reaction', async () => {
+    seedAgentAndChannel();
+    const { session } = resolveSession('ag-1', 'mg-1', null, 'shared');
+
+    // Seed a reply that answers the tracked inbound message, plus a
+    // 'completed' processing_ack for that same (namespaced) inbound id.
+    const trackingId = 'in-1:ag-1';
+    const outDb = new Database(outboundDbPath('ag-1', session.id));
+    outDb
+      .prepare(
+        `INSERT INTO messages_out (id, timestamp, kind, platform_id, channel_type, in_reply_to, content)
+         VALUES (?, datetime('now'), 'chat', 'telegram:123', 'telegram', ?, ?)`,
+      )
+      .run('out-reply', trackingId, JSON.stringify({ text: 'answer' }));
+    outDb
+      .prepare(
+        `INSERT INTO processing_ack (message_id, status, status_changed)
+         VALUES (?, 'completed', datetime('now'))`,
+      )
+      .run(trackingId);
+    outDb.close();
+
+    // Ordered event log shared by the reaction sender and the delivery adapter.
+    const events: string[] = [];
+    const tracker = new StatusTracker({
+      persistDir: TEST_DIR,
+      minTransitionDelayMs: 0,
+      reactionBaseDelayMs: 0,
+      sendReaction: async (_target: ReactTarget, emoji: string) => {
+        events.push(`react:${emoji}`);
+      },
+    });
+    tracker.markArrived(trackingId, {
+      channelType: 'telegram',
+      platformId: 'telegram:123',
+      rawMessageId: 'in-1',
+      fromMe: false,
+    });
+    // Let 👀 settle so it isn't part of the reply-vs-✅ race window.
+    await tracker.flush();
+    setStatusTracker(tracker);
+
+    // Model the network race: the reply "lands" only after its send
+    // completes (a slow send), while the reaction send is fast. Under the
+    // buggy ordering the ✅ is enqueued before delivery starts, so it wins
+    // the race and lands first.
+    setDeliveryAdapter({
+      async deliver() {
+        await new Promise((r) => setTimeout(r, 50));
+        events.push('deliver:reply');
+        return 'plat-reply';
+      },
+    });
+
+    await deliverSessionMessages(session);
+    await tracker.flush();
+    setStatusTracker(null);
+
+    // The ✅ must not land until the answer has been delivered.
+    expect(events).toContain('deliver:reply');
+    expect(events).toContain('react:✅');
+    expect(events.indexOf('deliver:reply')).toBeLessThan(events.indexOf('react:✅'));
+  });
+
+  it('still fires the terminal reaction when the turn produced no reply', async () => {
+    seedAgentAndChannel();
+    const { session } = resolveSession('ag-1', 'mg-1', null, 'shared');
+
+    // A completed turn with no user-facing messages_out row (e.g. a tool-only turn).
+    const trackingId = 'in-2:ag-1';
+    const outDb = new Database(outboundDbPath('ag-1', session.id));
+    outDb
+      .prepare(
+        `INSERT INTO processing_ack (message_id, status, status_changed)
+         VALUES (?, 'completed', datetime('now'))`,
+      )
+      .run(trackingId);
+    outDb.close();
+
+    const events: string[] = [];
+    const tracker = new StatusTracker({
+      persistDir: TEST_DIR,
+      minTransitionDelayMs: 0,
+      reactionBaseDelayMs: 0,
+      sendReaction: async (_target: ReactTarget, emoji: string) => {
+        events.push(`react:${emoji}`);
+      },
+    });
+    tracker.markArrived(trackingId, {
+      channelType: 'telegram',
+      platformId: 'telegram:123',
+      rawMessageId: 'in-2',
+      fromMe: false,
+    });
+    await tracker.flush();
+    setStatusTracker(tracker);
+
+    setDeliveryAdapter({
+      async deliver() {
+        events.push('deliver:reply');
+        return 'plat';
+      },
+    });
+
+    await deliverSessionMessages(session);
+    await tracker.flush();
+    setStatusTracker(null);
+
+    expect(events).toContain('react:✅');
+  });
+});
+
 describe('driveStatusReactions', () => {
   it('maps processing_ack statuses to tracker transitions', async () => {
     const sent: string[] = [];
